@@ -13,6 +13,8 @@ mod conversation;
 /// Opaque diagnostic-capture ingest contracts.
 pub mod diagnostics;
 mod event;
+/// Confirmed regression examples from an owned turn.
+pub mod examples;
 pub mod persistence;
 /// Previews of an event's conversation entries.
 pub mod preview;

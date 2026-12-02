@@ -4,6 +4,7 @@
 //! session, and search endpoint authenticates the deployment bearer token.
 //! Storage implementation details remain behind the configured backend trait.
 
+use crate::usage::examples::{Example, ExampleQuery, SaveExample};
 use axum::{
     Json, Router,
     body::Bytes,
@@ -63,6 +64,11 @@ pub struct AppState {
 /// not inherit a large request allowance by accident.
 pub fn router(state: AppState) -> Router {
     Router::new()
+        .route("/v1/agent-usage/eval-examples", get(list_examples))
+        .route(
+            "/v1/agent-usage/eval-examples/{submission}",
+            axum::routing::put(save_example),
+        )
         .route("/", get(root))
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
@@ -151,6 +157,27 @@ async fn ingest_events(
         .ingest_events(user_id, request, max_batch_size)
         .await?;
     Ok(Json(response))
+}
+
+async fn save_example(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(submission): Path<Uuid>,
+    Json(value): Json<SaveExample>,
+) -> Result<Json<()>, AppError> {
+    let owner = state.identity.authenticate(&headers)?;
+    value.validate()?;
+    state.storage.save_example(owner, submission, value).await?;
+    Ok(Json(()))
+}
+
+async fn list_examples(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ExampleQuery>,
+) -> Result<Json<Box<[Example]>>, AppError> {
+    let owner = state.identity.authenticate(&headers)?;
+    Ok(Json(state.storage.list_examples(owner, query).await?))
 }
 
 async fn usage_comparison(

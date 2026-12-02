@@ -1,6 +1,7 @@
 //! PostgreSQL source-of-truth and Elasticsearch projection implementation.
 
 mod comparison;
+mod example_repository;
 mod repository;
 mod search;
 mod session_list;
@@ -13,6 +14,7 @@ use diesel::PgConnection;
 use tokio::{sync::Mutex, task::JoinHandle};
 use uuid::Uuid;
 
+use crate::usage::examples::{Example, ExampleQuery, SaveExample};
 use crate::{
     config::Config,
     db::{self, DbPool},
@@ -200,6 +202,30 @@ impl StorageBackend for PostgresEsBackend {
                     })
             })
             .await
+        })
+    }
+
+    fn save_example(
+        &self,
+        owner: Uuid,
+        submission: Uuid,
+        value: SaveExample,
+    ) -> BoxedFuture<'_, Result<(), AppError>> {
+        Box::pin(async move {
+            self.run_db(move |connection| {
+                example_repository::save(connection, owner, submission, &value)
+            })
+            .await
+        })
+    }
+    fn list_examples(
+        &self,
+        owner: Uuid,
+        query: ExampleQuery,
+    ) -> BoxedFuture<'_, Result<Box<[Example]>, AppError>> {
+        Box::pin(async move {
+            self.run_db(move |connection| example_repository::list(connection, owner, &query))
+                .await
         })
     }
 

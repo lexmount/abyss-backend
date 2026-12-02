@@ -789,6 +789,8 @@ def main() -> None:
     run(args.base_url.rstrip("/"), args.token, args.run_id, args.in_session_search)
     from comparison_api import run as run_comparison
     run_comparison(args.base_url.rstrip("/"), args.token)
+    from eval_examples_api import run as run_examples
+    run_examples(args.base_url.rstrip("/") + "/v1/agent-usage", args.token)
 
 
 if __name__ == "__main__":
