@@ -61,7 +61,7 @@ pub struct Decision {
 }
 
 pub struct Candidate {
-    question: Box<[String]>,
+    question: String,
     answer: String,
     model: String,
     provider: String,
@@ -80,18 +80,23 @@ impl Candidate {
             )
         };
         let input = Conversation::read(request).ok_or_else(invalid)?;
-        // Protocols may split one message into several adjacent user blocks.
-        let first = input
+        // A tool-using exchange can end with tool results. Its question is the
+        // most recent user message, potentially split across adjacent blocks.
+        let last = input
             .entries
+            .iter()
+            .rposition(|entry| entry.role == "user")
+            .ok_or_else(invalid)?;
+        let message = &input.entries[..=last];
+        let first = message
             .iter()
             .rposition(|entry| entry.role != "user")
             .map_or(0, |i| i.saturating_add(1));
-        let question: Box<[_]> = input
-            .entries
-            .into_iter()
-            .skip(first)
-            .map(|entry| entry.text)
-            .collect();
+        let question = message[first..]
+            .iter()
+            .map(|entry| entry.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
         let answer = Conversation::read(response)
             .ok_or_else(invalid)?
             .entries
@@ -100,7 +105,7 @@ impl Candidate {
             .map(|entry| entry.text)
             .collect::<Vec<_>>()
             .join("\n\n");
-        if question.iter().all(|part| part.trim().is_empty()) || answer.trim().is_empty() {
+        if question.trim().is_empty() || answer.trim().is_empty() {
             return Err(invalid());
         }
         Ok(Self {
@@ -133,7 +138,7 @@ impl BlindReview {
         let hide = |text: &str| mask.replace_all(text, &replacements);
         Ok(Self {
             id: Uuid::now_v7(),
-            question: hide(&a.question.join("\n")),
+            question: hide(&a.question),
             answers: [hide(&a.answer), hide(&b.answer)],
         })
     }
@@ -172,6 +177,44 @@ mod tests {
                 .len(),
             3,
             "only id, question and answers are public"
+        );
+    }
+
+    #[test]
+    fn tool_followup_preserves_the_last_user_message() {
+        let req = json!({"completeness":"complete","entries":[
+            {"role":"user","text":"older question"},
+            {"role":"assistant","text":"older answer"},
+            {"role":"user","text":"how many"},
+            {"role":"user","text":"bytes?"},
+            {"role":"tool_call","text":"count()"},
+            {"role":"tool_result","text":"8"}
+        ]});
+        let res =
+            json!({"completeness":"complete","entries":[{"role":"assistant","text":"Eight."}]});
+        let candidate = Candidate::read(Some(&req), Some(&res), "model".into(), "provider".into())
+            .expect("tool-assisted response");
+        assert_eq!(
+            candidate.question, "how many\nbytes?",
+            "only the last user message is compared"
+        );
+    }
+
+    #[test]
+    fn equivalent_user_block_layouts_have_the_same_question() {
+        let req = json!({"completeness":"complete","entries":[
+            {"role":"user","text":"one"},
+            {"role":"user","text":"two"}
+        ]});
+        let res =
+            json!({"completeness":"complete","entries":[{"role":"assistant","text":"Answer"}]});
+        let split = Candidate::read(Some(&req), Some(&res), "model".into(), "provider".into())
+            .expect("split input");
+        let review =
+            BlindReview::create([sample("one\ntwo"), split]).expect("identical question text");
+        assert_eq!(
+            review.question, "one\ntwo",
+            "comparison and display use the same text"
         );
     }
 

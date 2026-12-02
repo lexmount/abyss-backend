@@ -10,7 +10,7 @@ from comparison_api import request
 def run(base, token, prefix="/v1/agent-usage", other_token=None):
     session = "blind-" + str(uuid.uuid4())
     events = []
-    for i, prompt in enumerate(("Define a byte.", "Define a byte.", "Define a bit.")):
+    for i, prompt in enumerate(("Define a byte.\nGive an example.", "Define a byte.", "Define a bit.")):
         exchange = f"{session}-{i}"
         for kind, role, text in [
             ("request", "user", prompt),
@@ -30,6 +30,13 @@ def run(base, token, prefix="/v1/agent-usage", other_token=None):
                     "entries": [{"role": role, "text": text}],
                 },
             })
+    # The second response follows a tool result, with its original question
+    # still present in this exchange's complete captured input.
+    events[2]["conversation"]["entries"].extend([
+        {"role": "user", "text": "Give an example."},
+        {"role": "tool_call", "text": "lookup()", "call_id": "lookup"},
+        {"role": "tool_result", "text": "8 bits", "call_id": "lookup"},
+    ])
     status, result = request(base, prefix + "/events", token, {"events": events})
     assert status == 200, (status, result)
     query = urllib.request.Request(
@@ -56,7 +63,7 @@ def run(base, token, prefix="/v1/agent-usage", other_token=None):
         assert status == 200, (status, review)
         assert set(review) == {"id", "question", "answers"}
         assert set(review["answers"]) == {"Answer 0", "Answer 1"}
-        assert review["question"] == "Define a byte."
+        assert review["question"] == "Define a byte.\nGive an example."
         vote = path + "/" + review["id"] + "/vote"
         if other_token:
             assert start(first, second, other_token)[0] == 404
