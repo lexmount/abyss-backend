@@ -77,10 +77,10 @@ mod tests {
             .validate(event_type, Some(&body))
             .is_ok()
         };
-        assert!(valid("response", 5, 7), "second occurrence");
-        assert!(!valid("request", 5, 7), "request body");
-        assert!(!valid("response", 1, 2), "split surrogate");
-        assert!(!valid("response", 5, 8), "past end");
-        assert!(!valid("response", 5, 5), "empty range");
+        assert!(valid("response", 5_i32, 7_i32), "second occurrence");
+        assert!(!valid("request", 5_i32, 7_i32), "request body");
+        assert!(!valid("response", 1_i32, 2_i32), "split surrogate");
+        assert!(!valid("response", 5_i32, 8_i32), "past end");
+        assert!(!valid("response", 5_i32, 5_i32), "empty range");
     }
 }
