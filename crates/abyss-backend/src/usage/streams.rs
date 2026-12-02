@@ -152,6 +152,14 @@ pub struct SessionStructure {
 }
 
 impl SessionStructure {
+    /// Resolves a canonical response to the request side of its recorded exchange.
+    pub fn request_for_response(&self, response: Uuid) -> Option<Uuid> {
+        let exchange = self
+            .exchanges
+            .get(*self.event_to_exchange.get(&response)?)?;
+        (exchange.response.as_ref()?.pk == response).then_some(exchange.request.as_ref()?.pk)
+    }
+
     /// Derives the streams of one session from its events.
     ///
     /// `events` are the session's events in session order: observation time,

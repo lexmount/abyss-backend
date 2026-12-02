@@ -29,6 +29,7 @@ use crate::{
     usage::{
         IngestEventsRequest, IngestEventsResponse, RawEventListResponse, RawEventsQuery,
         SummaryFields, SummaryQuery, TokenUsageSummaryResponse, UsageEventResponse,
+        blind_reviews::{BlindReview, Decision, StartReview, Vote},
         comparison::{ComparisonQuery, ComparisonResponse},
         preview::{ConversationPreview, PreviewQuery, Window},
         segments::{SegmentQuery, SegmentResponse},
@@ -83,6 +84,8 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/agent-usage/summary", get(usage_summary))
         .route("/v1/agent-usage/comparison", post(usage_comparison))
+        .route("/v1/agent-usage/blind-reviews", post(start_review))
+        .route("/v1/agent-usage/blind-reviews/{id}/vote", post(vote_review))
         .route("/v1/agent-usage/search", get(session_search))
         .route("/v1/agent-usage/sessions", get(list_sessions))
         .route(
@@ -151,6 +154,25 @@ async fn ingest_events(
         .ingest_events(user_id, request, max_batch_size)
         .await?;
     Ok(Json(response))
+}
+
+async fn start_review(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<StartReview>,
+) -> Result<Json<BlindReview>, AppError> {
+    let owner = state.identity.authenticate(&headers)?;
+    Ok(Json(state.storage.start_review(owner, request).await?))
+}
+
+async fn vote_review(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<Vote>,
+) -> Result<Json<Decision>, AppError> {
+    let owner = state.identity.authenticate(&headers)?;
+    Ok(Json(state.storage.vote(owner, id, request).await?))
 }
 
 async fn usage_comparison(

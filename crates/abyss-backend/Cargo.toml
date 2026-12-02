@@ -30,6 +30,8 @@ sqlite-fts = [
 ]
 
 [dependencies]
+aho-corasick = "1"
+rand = "0.9"
 axum = "0.8"
 axum-extra = { version = "0.12", default-features = false, features = ["query"] }
 base64 = "0.21"

@@ -1,7 +1,7 @@
 //! PostgreSQL source-of-truth and Elasticsearch projection implementation.
 
 mod comparison;
-mod repository;
+pub(super) mod repository;
 mod search;
 mod session_list;
 mod session_titles;
@@ -28,6 +28,7 @@ use crate::{
         IngestEventsRequest, IngestEventsResponse, RawEventsQuery, RawEventsResponse, SummaryQuery,
         SummaryResponse, UsageEventResponse,
         attachments::StoredImageAttachment,
+        blind_reviews::{BlindReview, Decision, StartReview, Vote},
         comparison::{ComparisonQuery, ComparisonResponse},
         preview::{ConversationPreview, Window},
         segments::{SegmentResponse, ValidatedSegmentQuery},
@@ -201,6 +202,25 @@ impl StorageBackend for PostgresEsBackend {
             })
             .await
         })
+    }
+
+    fn start_review(
+        &self,
+        owner: Uuid,
+        request: StartReview,
+    ) -> BoxedFuture<'_, Result<BlindReview, AppError>> {
+        Box::pin(
+            self.run_db(move |conn| super::blind_reviews::start(conn, owner, request.responses)),
+        )
+    }
+
+    fn vote(
+        &self,
+        owner: Uuid,
+        id: Uuid,
+        vote: Vote,
+    ) -> BoxedFuture<'_, Result<Decision, AppError>> {
+        Box::pin(self.run_db(move |conn| super::blind_reviews::vote(conn, owner, id, vote.choice)))
     }
 
     fn usage_comparison(

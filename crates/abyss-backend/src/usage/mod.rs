@@ -7,6 +7,7 @@
 
 /// Image attachment contracts and validation.
 pub mod attachments;
+pub mod blind_reviews;
 /// Comparison chart contracts.
 pub mod comparison;
 mod conversation;

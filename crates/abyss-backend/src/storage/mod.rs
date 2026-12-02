@@ -5,6 +5,7 @@
 //! connection pools, SQL dialects, search projection, and worker lifecycle out
 //! of the API layer.
 
+mod blind_reviews;
 mod comparison_buckets;
 mod event_locations;
 #[cfg(feature = "postgres-es")]
@@ -26,6 +27,7 @@ use crate::{
         IngestEventsRequest, IngestEventsResponse, RawEventsQuery, RawEventsResponse, SummaryQuery,
         SummaryResponse, UsageEventResponse,
         attachments::StoredImageAttachment,
+        blind_reviews::{BlindReview, Decision, StartReview, Vote},
         comparison::{ComparisonQuery, ComparisonResponse},
         preview::{ConversationPreview, Window},
         segments::{SegmentResponse, ValidatedSegmentQuery},
@@ -80,6 +82,21 @@ pub trait StorageBackend: Send + Sync {
         query: SummaryQuery,
         summary_limit: i64,
     ) -> BoxedFuture<'_, Result<SummaryResponse, AppError>>;
+
+    /// Starts an anonymous comparison of two owner-scoped response events.
+    fn start_review(
+        &self,
+        owner: Uuid,
+        request: StartReview,
+    ) -> BoxedFuture<'_, Result<BlindReview, AppError>>;
+
+    /// Records a preference before disclosing the ordered sources.
+    fn vote(
+        &self,
+        owner: Uuid,
+        id: Uuid,
+        vote: Vote,
+    ) -> BoxedFuture<'_, Result<Decision, AppError>>;
 
     /// Aggregates comparison buckets without loading event content.
     fn usage_comparison(

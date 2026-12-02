@@ -1,0 +1,5 @@
+# Blind output preference
+
+The review endpoints accept two distinct response event keys belonging to the authenticated owner. Each response must have a recorded request in the same exchange, a complete final user question, and visible assistant text. The two final user questions must match. A fresh random side assignment is stored with the response references in the event database. The create response exposes only the review key, common question, and two text answers. A conditional update records A, B or a tie. Replaying the same choice returns the same sources. A competing choice cannot change a recorded vote. Source links use the stored session and response keys. Deleting an event cascades to its review. No historical events need a backfill.
+
+The standalone and product stacks use the same review contract. Deploy the API migration and service before the corresponding web client. Verification uses two marked responses to the same question, a different-question pair, owner isolation, retries, and event navigation after selecting B. See the linked validation report in the pull request.

@@ -787,6 +787,8 @@ def main() -> None:
     )
     args = parser.parse_args()
     run(args.base_url.rstrip("/"), args.token, args.run_id, args.in_session_search)
+    from blind_review_api import run as run_blind_review
+    run_blind_review(args.base_url.rstrip("/"), args.token)
     from comparison_api import run as run_comparison
     run_comparison(args.base_url.rstrip("/"), args.token)
 

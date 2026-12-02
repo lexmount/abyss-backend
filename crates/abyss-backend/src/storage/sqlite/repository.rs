@@ -365,7 +365,7 @@ pub(super) fn session_turns(
 /// Derives the structure from the stream facts on every call. It uses the
 /// caller's read transaction, so the structure and the caller's other reads
 /// are one snapshot.
-pub(super) fn session_structure(
+pub(in crate::storage) fn session_structure(
     connection: &mut SqliteConnection,
     user_id: Uuid,
     session_pk: Uuid,
@@ -825,7 +825,7 @@ fn load_filtered_events(
     rows.into_iter().map(EventRow::into_record).collect()
 }
 
-pub(super) fn usage_event(
+pub(in crate::storage) fn usage_event(
     connection: &mut SqliteConnection,
     user_id: Uuid,
     event_pk: Uuid,
