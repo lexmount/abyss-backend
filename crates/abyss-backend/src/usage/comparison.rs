@@ -39,8 +39,16 @@ impl ComparisonBucket {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComparisonMeasure {
+    CacheRead,
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ComparisonQuery {
+    /// Optional projection for comparable input counters by provider and model.
+    pub measure: Option<ComparisonMeasure>,
     pub group_by: Option<ComparisonDimension>,
     pub buckets: Vec<ComparisonBucket>,
     #[serde(default)]
@@ -87,6 +95,15 @@ impl ComparisonQuery {
                 ));
             }
         }
+        // Cache rows always group by provider and model. A model filter narrows
+        // that table to matching models, just as a provider filter does.
+        if self.measure.is_some() {
+            return if matches!(self.group_by, Some(ComparisonDimension::Model)) {
+                Ok(())
+            } else {
+                Err(invalid("cache_read requires group_by model"))
+            };
+        }
         let compared_values = self.group_by.map(|dimension| match dimension {
             ComparisonDimension::Agent => &self.filters.agent,
             ComparisonDimension::Model => &self.filters.model,
@@ -115,9 +132,26 @@ pub struct ComparisonOption {
 }
 
 #[derive(Serialize)]
-pub struct ComparisonResponse {
-    pub rows: Vec<ComparisonRow>,
-    pub options: Vec<ComparisonOption>,
+#[serde(untagged)]
+pub enum ComparisonResponse {
+    Usage {
+        rows: Vec<ComparisonRow>,
+        options: Vec<ComparisonOption>,
+    },
+    CacheRead {
+        cache_rows: Vec<CacheReadRow>,
+    },
+}
+
+/// A sparse time bucket. A zero denominator means the rate is undefined.
+#[derive(diesel::Queryable, Serialize)]
+pub struct CacheReadRow {
+    pub bucket: i64,
+    pub provider: String,
+    pub model: String,
+    pub cache_read_tokens: i64,
+    pub comparable_input_tokens: i64,
+    pub unknown_events: i64,
 }
 
 #[cfg(test)]
@@ -127,6 +161,24 @@ mod tests {
     fn query(buckets: &serde_json::Value) -> ComparisonQuery {
         serde_json::from_value(serde_json::json!({"group_by":"agent","buckets":buckets}))
             .expect("valid wire query")
+    }
+
+    #[test]
+    fn cache_read_requires_model_groups_and_accepts_model_filters() {
+        let mut value = query(&serde_json::json!([{
+            "start":"2026-12-01T00:00:00Z", "end":"2026-12-02T00:00:00Z"
+        }]));
+        value.measure = Some(super::ComparisonMeasure::CacheRead);
+        assert!(
+            value.validate().is_err(),
+            "other groupings cannot label a model rate"
+        );
+        value.group_by = Some(super::ComparisonDimension::Model);
+        value.filters.model.push("demo".to_owned());
+        assert!(
+            value.validate().is_ok(),
+            "a model can be isolated for inspection"
+        );
     }
 
     #[test]

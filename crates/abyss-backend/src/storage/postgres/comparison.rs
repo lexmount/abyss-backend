@@ -5,7 +5,8 @@ use crate::{
     db::schema::{devices, llm_usage_events},
     error::AppError,
     usage::comparison::{
-        ComparisonDimension, ComparisonOption, ComparisonQuery, ComparisonResponse, ComparisonRow,
+        CacheReadRow, ComparisonDimension, ComparisonOption, ComparisonQuery, ComparisonResponse,
+        ComparisonRow,
     },
 };
 use diesel::pg::Pg;
@@ -85,6 +86,49 @@ pub(super) fn compare(
         .filter(e::user_id.eq(user_id))
         .filter(comparison_filters(query, first.start, last.end));
 
+    if query.measure.is_some() {
+        // Claude Web can fall back to visible-text estimates. Without any cache
+        // evidence its historical input cannot distinguish an estimate from a miss.
+        let excluded = diesel::dsl::sql::<Bool>(
+            "(COALESCE((llm_usage_events.metadata -> 'omitted') @> '[\"token_usage\"]'::jsonb, FALSE) OR (cache_read_tokens = 0 AND cache_write_tokens = 0 AND \
+             COALESCE((llm_usage_events.metadata ->> 'path') LIKE '/api/organizations/%/chat_conversations/%/completion%', FALSE)))",
+        );
+        let no_request_input = e::event_type
+            .eq("request")
+            .and(e::input_tokens.eq(0_i64))
+            .and(e::cache_read_tokens.eq(0_i64))
+            .and(e::cache_write_tokens.eq(0_i64));
+        let measured = diesel::dsl::not(excluded.clone());
+        let ordinary = coalesce(
+            int8(sum(e::input_tokens).aggregate_filter(measured.clone())),
+            0_i64,
+        );
+        let read = || {
+            coalesce(
+                int8(sum(e::cache_read_tokens).aggregate_filter(measured.clone())),
+                0_i64,
+            )
+        };
+        let write = coalesce(
+            int8(sum(e::cache_write_tokens).aggregate_filter(measured.clone())),
+            0_i64,
+        );
+        let statement = source
+            .group_by((b::bucket, e::llm_provider, e::llm_model))
+            .select((
+                b::bucket,
+                e::llm_provider,
+                e::llm_model,
+                read(),
+                ordinary + read() + write,
+                count(e::id).aggregate_filter(excluded.or(no_request_input)),
+            ))
+            .order((e::llm_provider, e::llm_model, b::bucket));
+        let cache_rows = WithBuckets::<_, _, Timestamptz>::new(statement, buckets)
+            .load::<CacheReadRow>(connection)?;
+        return Ok(ComparisonResponse::CacheRead { cache_rows });
+    }
+
     // Each enum arm keeps the selected and grouped column statically identical.
     // Only the WHERE expression is boxed; grouping and result types stay static.
     macro_rules! aggregate_by {
@@ -129,7 +173,7 @@ pub(super) fn compare(
     options.sort_by(|left, right| {
         (&left.dimension, &left.value).cmp(&(&right.dimension, &right.value))
     });
-    Ok(ComparisonResponse { rows, options })
+    Ok(ComparisonResponse::Usage { rows, options })
 }
 
 // The joined source lets optional predicates remain typed without boxing GROUP BY.

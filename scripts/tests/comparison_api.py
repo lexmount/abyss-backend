@@ -122,10 +122,56 @@ def run(base, token, prefix="/v1/agent-usage", other_token=None, admin_token=Non
             )
             == 100
         )
+    check_cache_read(base, prefix, token, key, other_token, admin_token)
     check_bucket_boundaries(base, prefix, token, key)
     print(
         "comparison API: dimensions, filters, time boundaries, idempotency and authorization passed"
     )
+
+
+def check_cache_read(base, prefix, token, key, other_token, admin_token):
+    session = key + "-cache"
+    # Include contradictory counters on a policy-omitted event to verify the
+    # omission marker takes precedence, even when older importers sent values.
+    samples = [
+        (0, "model-a", 60, 40, 0, 10, {}),
+        (1, "model-a", 60, 40, 0, 100, {}),
+        (1, "model-a", 90, 10, 0, 0, {"omitted": ["token_usage"]}),
+        (1, "model-b", 60, 0, 40, 3, {}),
+        (1, "only-unknown", 0, 0, 0, 0, {}),
+        (1, "web-estimate", 33, 0, 0, 0, {"path": "/api/organizations/o/chat_conversations/c/completion"}),
+    ]
+    buckets = [
+        {"start": "2026-01-01T00:00:00Z", "end": "2026-01-02T00:00:00Z"},
+        {"start": "2026-01-02T00:00:00Z", "end": "2026-01-03T00:00:00Z"},
+    ]
+    events = []
+    for i, (day, model, ordinary, read, write, output, meta) in enumerate(samples):
+        events.append({
+            "event_id": session + str(i), "session_id": session,
+            "observed_at": buckets[day]["start"], "event_type": "request",
+            "agent": {"name": "codex"}, "device": {"host_name": key, "platform":"linux"},
+            "llm": {"provider": "test", "model": model}, "metadata": meta,
+            "token_usage": {"input_tokens": ordinary, "cache_read_tokens": read,
+                            "cache_write_tokens": write, "output_tokens": output,
+                            "total_tokens": ordinary + read + write + output},
+        })
+    assert request(base, prefix + "/events", token, {"events": events})[0] == 200
+    query = {"measure": "cache_read", "group_by": "model", "buckets": buckets,
+             "filters": {"session": [session]}}
+    status, result = request(base, prefix + "/comparison", token, query)
+    assert status == 200, result
+    observed = [(r["provider"], r["model"], r["cache_read_tokens"],
+                 r["comparable_input_tokens"], r["unknown_events"]) for r in result["cache_rows"]]
+    assert observed == [
+        ("test", "model-a", 40, 100, 0), ("test", "model-a", 40, 100, 1),
+        ("test", "model-b", 0, 100, 0), ("test", "only-unknown", 0, 0, 1),
+        ("test", "web-estimate", 0, 0, 1),
+    ], observed
+    if other_token:
+        assert request(base, prefix + "/comparison", other_token, query) == (200, {"cache_rows":[]})
+        assert request(base, prefix + "/comparison?scope=global", token, query)[0] == 403
+        assert request(base, prefix + "/comparison?scope=global", admin_token, query) == (200, result)
 
 
 def check_bucket_boundaries(base, prefix, token, key):
