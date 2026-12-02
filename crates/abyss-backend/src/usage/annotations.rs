@@ -27,10 +27,10 @@ impl ResponseAnnotation {
     pub fn validate(&self, event_type: &str, conversation: Option<&Value>) -> Result<(), AppError> {
         if self.note.trim().is_empty()
             || self.note.contains('\0')
-            || self.note.chars().count() > 4096
+            || self.note.encode_utf16().count() > 4096
         {
             return Err(AppError::validation(
-                "Enter a note of at most 4096 characters.".to_owned(),
+                "Enter a note of at most 4096 UTF-16 code units.".to_owned(),
             ));
         }
         let entry = usize::try_from(self.entry_index)
@@ -63,6 +63,26 @@ impl ResponseAnnotation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn note_limit_matches_browser_textarea_length() {
+        let body = serde_json::json!({"entries": [{"role":"assistant","text":"x"}]});
+        let mut note = ResponseAnnotation {
+            entry_index: 0,
+            start_offset: 0,
+            end_offset: 1,
+            note: "😀".repeat(2048),
+        };
+        assert!(
+            note.validate("response", Some(&body)).is_ok(),
+            "4096 UTF-16 units fit"
+        );
+        note.note.push('x');
+        assert!(
+            note.validate("response", Some(&body)).is_err(),
+            "4097 UTF-16 units exceed the limit"
+        );
+    }
 
     #[test]
     fn only_character_boundaries_in_retained_response_entries_are_valid() {
