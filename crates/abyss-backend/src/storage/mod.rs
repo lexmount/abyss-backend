@@ -25,6 +25,7 @@ use crate::{
     usage::{
         IngestEventsRequest, IngestEventsResponse, RawEventsQuery, RawEventsResponse, SummaryQuery,
         SummaryResponse, UsageEventResponse,
+        annotations::ResponseAnnotation,
         attachments::StoredImageAttachment,
         comparison::{ComparisonQuery, ComparisonResponse},
         preview::{ConversationPreview, Window},
@@ -65,6 +66,21 @@ pub trait StorageBackend: Send + Sync {
         user_id: Uuid,
         event_pk: Uuid,
     ) -> BoxedFuture<'_, Result<UsageEventResponse, AppError>>;
+
+    /// Lists the authenticated owner's notes on one event.
+    fn annotations(
+        &self,
+        owner: Uuid,
+        event: Uuid,
+    ) -> BoxedFuture<'_, Result<Vec<ResponseAnnotation>, AppError>>;
+
+    /// Validates and saves a note on an immutable response.
+    fn save_annotation(
+        &self,
+        owner: Uuid,
+        event: Uuid,
+        note: ResponseAnnotation,
+    ) -> BoxedFuture<'_, Result<(), AppError>>;
 
     /// Resolves a stable event identifier to its current session segment and exchange.
     fn event_location(

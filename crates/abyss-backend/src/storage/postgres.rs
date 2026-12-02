@@ -1,5 +1,6 @@
 //! PostgreSQL source-of-truth and Elasticsearch projection implementation.
 
+mod annotations;
 mod comparison;
 mod repository;
 mod search;
@@ -27,6 +28,7 @@ use crate::{
     usage::{
         IngestEventsRequest, IngestEventsResponse, RawEventsQuery, RawEventsResponse, SummaryQuery,
         SummaryResponse, UsageEventResponse,
+        annotations::ResponseAnnotation,
         attachments::StoredImageAttachment,
         comparison::{ComparisonQuery, ComparisonResponse},
         preview::{ConversationPreview, Window},
@@ -164,6 +166,23 @@ impl StorageBackend for PostgresEsBackend {
             })
             .await
         })
+    }
+
+    fn annotations(
+        &self,
+        owner: Uuid,
+        event: Uuid,
+    ) -> BoxedFuture<'_, Result<Vec<ResponseAnnotation>, AppError>> {
+        Box::pin(self.run_db(move |connection| annotations::list(connection, owner, event)))
+    }
+
+    fn save_annotation(
+        &self,
+        owner: Uuid,
+        event: Uuid,
+        note: ResponseAnnotation,
+    ) -> BoxedFuture<'_, Result<(), AppError>> {
+        Box::pin(self.run_db(move |connection| annotations::save(connection, owner, event, &note)))
     }
 
     fn event_location(

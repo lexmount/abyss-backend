@@ -5,6 +5,7 @@
 //! backend. Deterministic validation and metadata transformations live here;
 //! backend-specific persistence stays behind the storage compatibility layer.
 
+pub mod annotations;
 /// Image attachment contracts and validation.
 pub mod attachments;
 /// Comparison chart contracts.

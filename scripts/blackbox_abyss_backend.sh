@@ -172,6 +172,9 @@ CAPTURE_LINK_COUNT="$(query_database "SELECT count(*) FROM agent_diagnostic_capt
 echo "blackbox: standalone PostgreSQL, HTTP, attachment, diagnostics, and search contracts passed"
 
 printf '%s' "${API_TOKEN}" >"${TEMP_DIR}/search-order.token"
+python3 scripts/tests/response_annotations.py \
+  --base-url "${BASE_URL}/v1/agent-usage" \
+  --credential-file "${TEMP_DIR}/search-order.token"
 python3 scripts/tests/search_order_api.py \
   --base-url "${BASE_URL}/v1/agent-usage" \
   --credential-file "${TEMP_DIR}/search-order.token"

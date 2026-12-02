@@ -1,6 +1,7 @@
 //! Self-contained SQLite source-of-truth with its search index written in
 //! the same transactions.
 
+mod annotations;
 mod comparison;
 mod connection;
 mod day_offsets;
@@ -28,6 +29,7 @@ use crate::{
     usage::{
         IngestEventsRequest, IngestEventsResponse, RawEventsQuery, RawEventsResponse, SummaryQuery,
         SummaryResponse, UsageEventResponse,
+        annotations::ResponseAnnotation,
         attachments::StoredImageAttachment,
         comparison::{ComparisonQuery, ComparisonResponse},
         preview::{ConversationPreview, Window},
@@ -141,6 +143,23 @@ impl StorageBackend for SqliteFtsBackend {
             })
             .await
         })
+    }
+
+    fn annotations(
+        &self,
+        owner: Uuid,
+        event: Uuid,
+    ) -> BoxedFuture<'_, Result<Vec<ResponseAnnotation>, AppError>> {
+        Box::pin(self.run_db(move |connection| annotations::list(connection, owner, event)))
+    }
+
+    fn save_annotation(
+        &self,
+        owner: Uuid,
+        event: Uuid,
+        note: ResponseAnnotation,
+    ) -> BoxedFuture<'_, Result<(), AppError>> {
+        Box::pin(self.run_db(move |connection| annotations::save(connection, owner, event, &note)))
     }
 
     fn event_location(
