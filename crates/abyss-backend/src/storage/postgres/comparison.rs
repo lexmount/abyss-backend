@@ -17,7 +17,7 @@ use diesel::{
     sql_types::{BigInt, Bool, Nullable, Numeric, Text, Timestamptz},
 };
 use jiff::Timestamp;
-use jiff_diesel::ToDiesel as _;
+use jiff_diesel::ToDiesel;
 use uuid::Uuid;
 
 // A query-local CTE, not a persistent table or migration.
@@ -51,6 +51,11 @@ diesel::allow_columns_to_appear_in_same_group_by_clause!(
 define_sql_function!(fn int8(value: Nullable<Numeric>) -> Nullable<BigInt>);
 define_sql_function!(fn coalesce(value: Nullable<BigInt>, fallback: BigInt) -> BigInt);
 
+/// Early uploaders omitted the path and copied raw input into the request total.
+const LEGACY_REQUEST: &str = "(NULLIF(llm_usage_events.metadata ->> 'path', '') IS NULL AND event_type = 'request' AND \
+             input_tokens > 0 AND total_tokens = input_tokens AND output_tokens = 0 AND reasoning_tokens = 0 AND \
+             (cache_read_tokens > 0 OR cache_write_tokens > 0))";
+
 pub(super) fn compare(
     connection: &mut PgConnection,
     query: &ComparisonQuery,
@@ -65,17 +70,7 @@ pub(super) fn compare(
         .first()
         .zip(query.buckets.last())
         .ok_or_else(|| AppError::validation("missing time range".to_owned()))?;
-    let buckets = query
-        .buckets
-        .iter()
-        .map(|bucket| {
-            (
-                bucket.start_millis(),
-                bucket.start.to_diesel(),
-                bucket.end.to_diesel(),
-            )
-        })
-        .collect();
+    let buckets = query.bound_buckets(ToDiesel::to_diesel);
     let source = b::table
         .inner_join(
             e::table.on(e::observed_at
@@ -99,10 +94,22 @@ pub(super) fn compare(
             .and(e::input_tokens.eq(0_i64))
             .and(e::cache_read_tokens.eq(0_i64))
             .and(e::cache_write_tokens.eq(0_i64));
+        let legacy = diesel::dsl::sql::<Bool>(LEGACY_REQUEST);
+        // A first-party OpenAI input already includes its cache details. Anthropic
+        // reports separate counters. Older compatible gateways lost this distinction.
+        #[expect(clippy::arithmetic_side_effects, reason = "typed SQL expressions")]
+        let (disjoint, impossible_overlap) = (
+            e::input_tokens + e::cache_read_tokens + e::cache_write_tokens,
+            e::cache_read_tokens.gt(e::input_tokens - e::cache_write_tokens),
+        );
+        let excluded = excluded.or(legacy
+            .clone()
+            .and(e::llm_provider.ne("anthropic"))
+            .and(e::llm_provider.ne("openai").or(impossible_overlap)));
         let measured = diesel::dsl::not(excluded.clone());
-        // Diesel constructs a SQL expression here. The host does no integer addition.
-        #[expect(clippy::arithmetic_side_effects, reason = "typed SQL expression")]
-        let input = e::input_tokens + e::cache_read_tokens + e::cache_write_tokens;
+        let input =
+            diesel::dsl::case_when(legacy.and(e::llm_provider.eq("openai")), e::input_tokens)
+                .otherwise(disjoint);
         let read = coalesce(
             int8(sum(e::cache_read_tokens).aggregate_filter(measured.clone())),
             0_i64,

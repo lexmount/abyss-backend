@@ -56,6 +56,20 @@ pub struct ComparisonQuery {
 }
 
 impl ComparisonQuery {
+    /// Bind the same millisecond labels and exact bounds in each storage time type.
+    pub(crate) fn bound_buckets<T>(&self, convert: impl Fn(Timestamp) -> T) -> Vec<(i64, T, T)> {
+        self.buckets
+            .iter()
+            .map(|bucket| {
+                (
+                    bucket.start_millis(),
+                    convert(bucket.start),
+                    convert(bucket.end),
+                )
+            })
+            .collect()
+    }
+
     pub fn validate(&self) -> Result<(), AppError> {
         let invalid = |message: &str| AppError::validation(message.to_owned());
         let (Some(first), Some(last)) = (self.buckets.first(), self.buckets.last()) else {

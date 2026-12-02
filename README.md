@@ -132,10 +132,16 @@ Comparison requests contain `group_by` (`agent`, `model`, `provider`, `platform`
 or `null` for combined activity), contiguous `buckets` of ISO `start`/`end`
 timestamps, and optional `filters` arrays for `agent`, `model`, `provider`,
 `platform`, and `session`. Values within a filter are ORed; dimensions are ANDed.
-A comparison dimension cannot also be filtered. Ranges are start-inclusive and
+In the default token-total view, the comparison dimension cannot also be filtered. Ranges are start-inclusive and
 end-exclusive, limited to 367 days and 400 buckets. Results contain bucket-start
 epoch milliseconds, dimension values, summed `total_tokens`, and request counts;
 filter options use the same authorized time range before optional filters.
+
+Set `measure` to `cache_read` and `group_by` to `model` to compare input cache
+reads. This projection also accepts model filters. Its `cache_rows` array has
+one row per matching provider, model and bucket with fields `provider`, `model`,
+`bucket` (epoch milliseconds), `cache_read_tokens`, `comparable_input_tokens`
+and `unknown_events`. A zero comparable input has an undefined rate.
 
 Comparison joins, filters, aggregates, and facet queries use Diesel's typed query
 builder for both storage backends. A small `QueryFragment` extension supplies the

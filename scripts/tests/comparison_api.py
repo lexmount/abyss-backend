@@ -168,6 +168,19 @@ def check_cache_read(base, prefix, token, key, other_token, admin_token):
         events.append({**events[0], "event_id": session + model, "agent": {"name": "claude-desktop"},
                        "llm": {"provider": "anthropic", "model": model}, "metadata": meta,
                        "token_usage": {"input_tokens": 100, "total_tokens": 100}})
+    # Before normalization, the uploader copied the raw input into total_tokens.
+    # The gateway did not retain which cache convention it had used.
+    for provider, model, ordinary, read, write, total in [
+        ("openai", "legacy-openai", 100, 40, 5, 100),
+        ("anthropic", "legacy-native", 60, 40, 5, 60),
+        ("gateway", "legacy-gateway", 100, 40, 5, 100),
+        ("openai", "invalid-overlap", 25, 26, 0, 25),
+        ("openai", "normalized", 60, 40, 0, 100),
+    ]:
+        events.append({**events[0], "event_id": session + model, "metadata": {},
+                       "llm": {"provider": provider, "model": model},
+                       "token_usage": {"input_tokens": ordinary, "cache_read_tokens": read,
+                                       "cache_write_tokens": write, "total_tokens": total}})
     assert request(base, prefix + "/events", token, {"events": events})[0] == 200
     query = {"measure": "cache_read", "group_by": "model", "buckets": buckets,
              "filters": {"session": [session]}}
@@ -176,7 +189,10 @@ def check_cache_read(base, prefix, token, key, other_token, admin_token):
     observed = [(r["provider"], r["model"], r["cache_read_tokens"],
                  r["comparable_input_tokens"], r["unknown_events"]) for r in result["cache_rows"]]
     assert observed == [
-        ("anthropic", "legacy-desktop", 0, 0, 1), ("anthropic", "messages", 0, 100, 0),
+        ("anthropic", "legacy-desktop", 0, 0, 1), ("anthropic", "legacy-native", 40, 105, 0),
+        ("anthropic", "messages", 0, 100, 0), ("gateway", "legacy-gateway", 0, 0, 1),
+        ("openai", "invalid-overlap", 0, 0, 1), ("openai", "legacy-openai", 40, 100, 0),
+        ("openai", "normalized", 40, 100, 0),
         ("test", "model-a", 40, 100, 0), ("test", "model-a", 40, 100, 1),
         ("test", "model-b", 0, 100, 0), ("test", "only-unknown", 0, 0, 1),
         ("test", "web-estimate", 0, 0, 1),
