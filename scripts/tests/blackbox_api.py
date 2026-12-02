@@ -467,6 +467,7 @@ def run(base_url: str, token: str, run_id: str, in_session: bool) -> None:
         require_status(single, 200, "single event query")
         # A single event also says where it currently is in its session.
         single_event = single.json()
+        require(single_event.pop("external_scores") == [], "new events must have empty scores")
         location = single_event.pop("location", None)
         require(
             single_event == session_event,
@@ -480,6 +481,14 @@ def run(base_url: str, token: str, run_id: str, in_session: bool) -> None:
             IMAGE_BASE64.encode() not in single.body,
             "single event responses must not expose attachment content",
         )
+    score = {"name": "schema check", "source": "ci", "external_id": "run-42", "value": False}
+    target = f"/v1/agent-usage/events/{session_events[0]['id']}"
+    for _ in range(2):
+        require_status(request(base_url, "POST", target + "/scores", token=token, json_body=score), 204, "import score")
+    require(request(base_url, "GET", target, token=token).json()["external_scores"] == [score], "retry must retain exactly one score")
+    require_status(request(base_url, "POST", target + "/scores", json_body=score), 401, "anonymous score")
+    require_status(request(base_url, "POST", f"/v1/agent-usage/events/{uuid.uuid4()}/scores", token=token, json_body=score), 404, "unknown score target")
+
     missing_event = request(
         base_url,
         "GET",

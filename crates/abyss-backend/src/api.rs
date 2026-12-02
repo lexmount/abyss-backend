@@ -28,9 +28,10 @@ use crate::{
     storage::StorageBackend,
     usage::{
         IngestEventsRequest, IngestEventsResponse, RawEventListResponse, RawEventsQuery,
-        SummaryFields, SummaryQuery, TokenUsageSummaryResponse, UsageEventResponse,
+        SummaryFields, SummaryQuery, TokenUsageSummaryResponse,
         comparison::{ComparisonQuery, ComparisonResponse},
         preview::{ConversationPreview, PreviewQuery, Window},
+        scores::{ExternalScore, ScoredEvent},
         segments::{SegmentQuery, SegmentResponse},
         session_header::SessionHeaderResponse,
         session_list::{SessionListQuery, SessionListResponse},
@@ -71,6 +72,10 @@ pub fn router(state: AppState) -> Router {
             post(ingest_events)
                 .get(raw_events)
                 .layer(DefaultBodyLimit::max(MAX_INGEST_REQUEST_BODY_BYTES)),
+        )
+        .route(
+            "/v1/agent-usage/events/{event_pk}/scores",
+            post(submit_score),
         )
         .route("/v1/agent-usage/events/{event_pk}", get(usage_event))
         .route(
@@ -297,11 +302,24 @@ async fn event_location(
     Ok(Json(state.storage.event_location(user_id, event_pk).await?))
 }
 
+/// Import a downstream evaluation using the event owner's existing credential.
+async fn submit_score(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(event_pk): Path<Uuid>,
+    Json(score): Json<ExternalScore>,
+) -> Result<axum::http::StatusCode, AppError> {
+    let user_id = state.identity.authenticate(&headers)?;
+    score.validate()?;
+    state.storage.submit_score(user_id, event_pk, score).await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
 async fn usage_event(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(event_pk): Path<Uuid>,
-) -> Result<Json<UsageEventResponse>, AppError> {
+) -> Result<Json<ScoredEvent>, AppError> {
     let user_id = state.identity.authenticate(&headers)?;
     Ok(Json(state.storage.usage_event(user_id, event_pk).await?))
 }

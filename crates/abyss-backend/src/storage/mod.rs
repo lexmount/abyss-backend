@@ -9,6 +9,7 @@ mod comparison_buckets;
 mod event_locations;
 #[cfg(feature = "postgres-es")]
 mod postgres;
+mod scores;
 #[cfg(feature = "sqlite-fts")]
 mod sqlite;
 
@@ -24,10 +25,11 @@ use crate::{
     },
     usage::{
         IngestEventsRequest, IngestEventsResponse, RawEventsQuery, RawEventsResponse, SummaryQuery,
-        SummaryResponse, UsageEventResponse,
+        SummaryResponse,
         attachments::StoredImageAttachment,
         comparison::{ComparisonQuery, ComparisonResponse},
         preview::{ConversationPreview, Window},
+        scores::{ExternalScore, ScoredEvent},
         segments::{SegmentResponse, ValidatedSegmentQuery},
         session_header::SessionHeaderResponse,
         session_list::{SessionListResponse, ValidatedSessionListQuery},
@@ -59,12 +61,20 @@ pub trait StorageBackend: Send + Sync {
         default_page_size: i64,
     ) -> BoxedFuture<'_, Result<RawEventsResponse, AppError>>;
 
+    /// Imports an evaluation against an owned event.
+    fn submit_score(
+        &self,
+        user_id: Uuid,
+        event_pk: Uuid,
+        score: ExternalScore,
+    ) -> BoxedFuture<'_, Result<(), AppError>>;
+
     /// Loads one owner-scoped request or response event with its full content.
     fn usage_event(
         &self,
         user_id: Uuid,
         event_pk: Uuid,
-    ) -> BoxedFuture<'_, Result<UsageEventResponse, AppError>>;
+    ) -> BoxedFuture<'_, Result<ScoredEvent, AppError>>;
 
     /// Resolves a stable event identifier to its current session segment and exchange.
     fn event_location(

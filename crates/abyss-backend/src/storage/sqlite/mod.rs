@@ -24,13 +24,15 @@ use crate::{
     storage::{
         BoxedFuture, StorageBackend,
         event_locations::{locate_events, locate_search_matches},
+        scores,
     },
     usage::{
         IngestEventsRequest, IngestEventsResponse, RawEventsQuery, RawEventsResponse, SummaryQuery,
-        SummaryResponse, UsageEventResponse,
+        SummaryResponse,
         attachments::StoredImageAttachment,
         comparison::{ComparisonQuery, ComparisonResponse},
         preview::{ConversationPreview, Window},
+        scores::{ExternalScore, ScoredEvent},
         segments::{SegmentResponse, ValidatedSegmentQuery},
         session_header::SessionHeaderResponse,
         session_list::{SessionListResponse, ValidatedSessionListQuery},
@@ -124,11 +126,22 @@ impl StorageBackend for SqliteFtsBackend {
         })
     }
 
+    fn submit_score(
+        &self,
+        user_id: Uuid,
+        event_pk: Uuid,
+        score: ExternalScore,
+    ) -> BoxedFuture<'_, Result<(), AppError>> {
+        Box::pin(
+            self.run_db(move |connection| scores::submit(connection, user_id, event_pk, &score)),
+        )
+    }
+
     fn usage_event(
         &self,
         user_id: Uuid,
         event_pk: Uuid,
-    ) -> BoxedFuture<'_, Result<UsageEventResponse, AppError>> {
+    ) -> BoxedFuture<'_, Result<ScoredEvent, AppError>> {
         Box::pin(async move {
             self.run_db(move |connection| {
                 connection.transaction(|connection| {
@@ -136,7 +149,10 @@ impl StorageBackend for SqliteFtsBackend {
                     locate_events(std::slice::from_mut(&mut event), |session_pk| {
                         repository::session_structure(connection, user_id, session_pk)
                     })?;
-                    Ok(event)
+                    Ok(ScoredEvent {
+                        event,
+                        external_scores: scores::for_event(connection, event_pk)?,
+                    })
                 })
             })
             .await

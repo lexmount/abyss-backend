@@ -104,7 +104,8 @@ curl \
 | `GET` | `/readyz` | Selected storage readiness. |
 | `POST` | `/v1/agent-usage/events` | Ingest events and correlated diagnostic captures. |
 | `GET` | `/v1/agent-usage/events` | Query raw events. |
-| `GET` | `/v1/agent-usage/events/{event_pk}` | Read one event. |
+| `GET` | `/v1/agent-usage/events/{event_pk}` | Read one event and its external scores. |
+| `POST` | `/v1/agent-usage/events/{event_pk}/scores` | [Import a score](docs/attach-external-scores.md) by source and external result ID. |
 | `GET` | `/v1/agent-usage/events/{event_pk}/conversation` | Read one event's conversation, all of it or the asked entries. |
 | `GET` | `/v1/agent-usage/events/{event_pk}/location` | Resolve an event to its current session, segment, and exchange. |
 | `GET` | `/v1/agent-usage/attachments/{id}` | Download stored image content. |
