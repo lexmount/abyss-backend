@@ -54,6 +54,14 @@ define_sql_function! {
 }
 define_sql_function!(fn coalesce(value: Nullable<BigInt>, fallback: BigInt) -> BigInt);
 
+/// Omission markers take precedence over counters. Match only the Claude Web
+/// completion path after removing its query string.
+const EXCLUDED_INPUT: &str = "(EXISTS (SELECT 1 FROM json_each(llm_usage_events.metadata, '$.omitted') WHERE value = 'token_usage') OR (input_tokens > 0 AND cache_read_tokens = 0 AND cache_write_tokens = 0 AND \
+             COALESCE((SELECT path GLOB '/api/organizations/?*/chat_conversations/?*/completion' \
+                 AND length(path) - length(replace(path, '/', '')) = 6 \
+                 FROM (SELECT substr(json_extract(metadata, '$.path'), 1, \
+                    instr(json_extract(metadata, '$.path') || '?', '?') - 1) AS path)), FALSE)))";
+
 pub(super) fn compare(
     connection: &mut SqliteConnection,
     query: &ComparisonQuery,
@@ -97,13 +105,7 @@ pub(super) fn compare(
     if query.measure.is_some() {
         // Claude Web can fall back to visible-text estimates. Without any cache
         // evidence its historical input cannot distinguish an estimate from a miss.
-        let excluded = diesel::dsl::sql::<Bool>(
-            "(EXISTS (SELECT 1 FROM json_each(llm_usage_events.metadata, '$.omitted') WHERE value = 'token_usage') OR (input_tokens > 0 AND cache_read_tokens = 0 AND cache_write_tokens = 0 AND \
-             COALESCE((SELECT path GLOB '/api/organizations/?*/chat_conversations/?*/completion' \
-                 AND length(path) - length(replace(path, '/', '')) = 6 \
-                 FROM (SELECT substr(json_extract(metadata, '$.path'), 1, \
-                    instr(json_extract(metadata, '$.path') || '?', '?') - 1) AS path)), FALSE)))",
-        );
+        let excluded = diesel::dsl::sql::<Bool>(EXCLUDED_INPUT);
         let no_request_input = e::event_type
             .eq("request")
             .and(e::input_tokens.eq(0_i64))
