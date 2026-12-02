@@ -17,13 +17,15 @@ pub struct SaveExample {
     pub expected: String,
 }
 
+const MAX_TEXT_BYTES: usize = 64 * 1024;
+
 impl SaveExample {
     /// Bound each stored field and retain meaningful whitespace in the example.
     pub fn validate(&self) -> Result<(), AppError> {
         for (name, value, limit) in [
             ("dataset", &self.dataset, 200),
-            ("input", &self.input, 65536),
-            ("expected", &self.expected, 65536),
+            ("input", &self.input, MAX_TEXT_BYTES),
+            ("expected", &self.expected, MAX_TEXT_BYTES),
         ] {
             if value.trim().is_empty() || value.len() > limit || value.contains('\0') {
                 return Err(AppError::validation(format!(
@@ -74,7 +76,7 @@ mod tests {
         assert!(draft.validate().is_ok(), "valid example");
         draft.expected = " ".into();
         assert!(draft.validate().is_err(), "expected result required");
-        draft.expected = "é".repeat(32769);
+        draft.expected = "é".repeat(32 * 1024 + 1);
         assert!(draft.validate().is_err(), "byte limit applies to UTF-8");
     }
 }
