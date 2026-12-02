@@ -139,7 +139,7 @@ def check_cache_read(base, prefix, token, key, other_token, admin_token):
         (1, "model-a", 90, 10, 0, 0, {"omitted": ["token_usage"]}),
         (1, "model-b", 60, 0, 40, 3, {}),
         (1, "only-unknown", 0, 0, 0, 0, {}),
-        (1, "web-estimate", 33, 0, 0, 0, {"path": "/api/organizations/o/chat_conversations/c/completion"}),
+        (1, "web-estimate", 33, 0, 0, 0, {"path": "/api/organizations/o/chat_conversations/c/completion?lang=en"}),
     ]
     buckets = [
         {"start": "2026-01-01T00:00:00Z", "end": "2026-01-02T00:00:00Z"},
@@ -156,6 +156,9 @@ def check_cache_read(base, prefix, token, key, other_token, admin_token):
                             "cache_write_tokens": write, "output_tokens": output,
                             "total_tokens": ordinary + read + write + output},
         })
+    # The companion response has output only and contributes no input uncertainty.
+    events.append({**events[-1], "event_id": session + "-response", "event_type": "response",
+                   "token_usage": {"output_tokens": 10, "total_tokens": 10}})
     assert request(base, prefix + "/events", token, {"events": events})[0] == 200
     query = {"measure": "cache_read", "group_by": "model", "buckets": buckets,
              "filters": {"session": [session]}}

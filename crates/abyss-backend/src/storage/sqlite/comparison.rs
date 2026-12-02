@@ -98,8 +98,11 @@ pub(super) fn compare(
         // Claude Web can fall back to visible-text estimates. Without any cache
         // evidence its historical input cannot distinguish an estimate from a miss.
         let excluded = diesel::dsl::sql::<Bool>(
-            "(EXISTS (SELECT 1 FROM json_each(llm_usage_events.metadata, '$.omitted') WHERE value = 'token_usage') OR (cache_read_tokens = 0 AND cache_write_tokens = 0 AND \
-             COALESCE(json_extract(llm_usage_events.metadata, '$.path') LIKE '/api/organizations/%/chat_conversations/%/completion%', FALSE)))",
+            "(EXISTS (SELECT 1 FROM json_each(llm_usage_events.metadata, '$.omitted') WHERE value = 'token_usage') OR (input_tokens > 0 AND cache_read_tokens = 0 AND cache_write_tokens = 0 AND \
+             COALESCE((SELECT path GLOB '/api/organizations/?*/chat_conversations/?*/completion' \
+                 AND length(path) - length(replace(path, '/', '')) = 6 \
+                 FROM (SELECT substr(json_extract(metadata, '$.path'), 1, \
+                    instr(json_extract(metadata, '$.path') || '?', '?') - 1) AS path)), FALSE)))",
         );
         let no_request_input = e::event_type
             .eq("request")
