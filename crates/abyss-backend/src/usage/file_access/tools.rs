@@ -31,7 +31,7 @@ fn patch_requests(input: &str) -> Option<Vec<FileRequest>> {
             });
         may_move = update.is_some();
         if let Some(path) = target {
-            if path.trim().is_empty() || path.chars().any(char::is_control) {
+            if !file_path(path) {
                 return None;
             }
             requests.push(FileRequest {
@@ -56,7 +56,7 @@ fn file_request(agent: &str, platform: &str, entry: Entry) -> Option<FileRequest
     let path = |key: &str| {
         args.get(key)?
             .as_str()
-            .filter(|p| !p.trim().is_empty() && !p.chars().any(char::is_control))
+            .filter(|p| file_path(p))
             .map(str::to_owned)
     };
     let (operation, path) = match (agent, tool.as_str()) {
@@ -75,7 +75,19 @@ fn file_request(agent: &str, platform: &str, entry: Entry) -> Option<FileRequest
                     })
                 }) =>
         {
-            shell_request(args.get("cmd")?.as_str()?)?
+            let (operation, target) = shell_request(args.get("cmd")?.as_str()?)?;
+            // Only the explicit POSIX working directory can qualify a relative operand.
+            let workdir = args
+                .get("workdir")
+                .and_then(Value::as_str)
+                .filter(|dir| dir.starts_with('/') && !dir.chars().any(char::is_control));
+            let path = match workdir {
+                Some(dir) if !target.starts_with('/') => {
+                    format!("{}/{target}", dir.trim_end_matches('/'))
+                }
+                _ => target,
+            };
+            (operation, path)
         }
         ("claude-code" | "claude-cli", "Bash") if posix_platform(platform) => {
             shell_request(args.get("command")?.as_str()?)?
@@ -87,6 +99,13 @@ fn file_request(agent: &str, platform: &str, entry: Entry) -> Option<FileRequest
         operation,
         path,
     })
+}
+
+/// Preserve the supplied spelling. A trailing separator or dot component names a directory.
+fn file_path(path: &str) -> bool {
+    !path.trim().is_empty()
+        && !path.chars().any(char::is_control)
+        && !matches!(path.rsplit(['/', '\\']).next(), Some("" | "." | ".."))
 }
 
 fn posix_platform(platform: &str) -> bool {
@@ -106,7 +125,7 @@ fn shell_request(command: &str) -> Option<(Operation, String)> {
     let (program, args) = words.split_first()?;
     let operand = || {
         args.first()
-            .filter(|s| !s.is_empty() && !s.starts_with('-'))
+            .filter(|s| file_path(s) && !s.starts_with('-'))
             .cloned()
     };
     match program.as_str() {
@@ -127,7 +146,7 @@ fn shell_request(command: &str) -> Option<(Operation, String)> {
             && (program.starts_with("./")
                 || program.starts_with("../")
                 || program.starts_with('/'))
-            && !program.ends_with('/') =>
+            && file_path(program) =>
         {
             Some((Operation::Execute, program.clone()))
         }
@@ -145,6 +164,25 @@ mod tests {
             serde_json::from_value(json!({"role":"tool_call","name":name,"text":args.to_string()}))
                 .unwrap();
         file_request(agent, "linux", entry).map(|request| serde_json::to_value(request).unwrap())
+    }
+
+    #[test]
+    fn relative_script_targets_keep_the_explicit_working_directory() {
+        for (dir, script, expected) in [
+            ("/first", "job.py", "/first/job.py"),
+            ("/second/", "job.py", "/second/job.py"),
+            ("/", "job.py", "/job.py"),
+            ("/first", "/other/job.py", "/other/job.py"),
+            ("relative", "job.py", "job.py"),
+        ] {
+            let request = extract(
+                "codex",
+                "exec_command",
+                &json!({"cmd":format!("python3 {script}"),"workdir":dir}),
+            )
+            .unwrap();
+            assert_eq!(request["path"], expected);
+        }
     }
 
     #[test]
@@ -220,6 +258,11 @@ mod tests {
             "cat a\ncat b",
             "cat '",
             "python3 -",
+            "python3 .",
+            "python3 pkg/",
+            "bash ../..",
+            "cat src/.",
+            "./scripts/..",
         ] {
             assert!(shell_request(cmd).is_none(), "{cmd}");
         }

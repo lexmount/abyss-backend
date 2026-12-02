@@ -14,6 +14,8 @@ def fixtures(key):
         ("codex", "linux", "exec_command", {"cmd": "python3 'scripts/check one.py'"}, "execute", "scripts/check one.py"),
         ("deepseek-harness", "windows", "read", {"file_path": "C:\\trial\\missing.txt"}, "read", "C:\\trial\\missing.txt"),
         ("codex", "linux", "apply_patch", "*** Begin Patch\n*** Add File: src/new.rs\n+// file\n*** End Patch", "write", "src/new.rs"),
+        ("codex", "linux", "exec_command", {"cmd": "python3 'check  one.py'", "workdir": "/trial/first"}, "execute", "/trial/first/check  one.py"),
+        ("codex", "linux", "exec_command", {"cmd": "python3 'check  one.py'", "workdir": "/trial/second"}, "execute", "/trial/second/check  one.py"),
     ]
     events, expected = [], {}
     for index, (agent, platform, tool, args, operation, path) in enumerate(scenarios):
