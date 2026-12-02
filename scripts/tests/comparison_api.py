@@ -162,6 +162,12 @@ def check_cache_read(base, prefix, token, key, other_token, admin_token):
     # The companion response has output only and contributes no input uncertainty.
     events.append({**events[-1], "event_id": session + "-response", "event_type": "response",
                    "token_usage": {"output_tokens": 10, "total_tokens": 10}})
+    # Older delivery versions sent Claude Desktop visible-text estimates with
+    # no request path or usage provenance. An explicit Messages path is measurable.
+    for model, meta in [("legacy-desktop", {}), ("messages", {"path": "/v1/messages"})]:
+        events.append({**events[0], "event_id": session + model, "agent": {"name": "claude-desktop"},
+                       "llm": {"provider": "anthropic", "model": model}, "metadata": meta,
+                       "token_usage": {"input_tokens": 100, "total_tokens": 100}})
     assert request(base, prefix + "/events", token, {"events": events})[0] == 200
     query = {"measure": "cache_read", "group_by": "model", "buckets": buckets,
              "filters": {"session": [session]}}
@@ -170,6 +176,7 @@ def check_cache_read(base, prefix, token, key, other_token, admin_token):
     observed = [(r["provider"], r["model"], r["cache_read_tokens"],
                  r["comparable_input_tokens"], r["unknown_events"]) for r in result["cache_rows"]]
     assert observed == [
+        ("anthropic", "legacy-desktop", 0, 0, 1), ("anthropic", "messages", 0, 100, 0),
         ("test", "model-a", 40, 100, 0), ("test", "model-a", 40, 100, 1),
         ("test", "model-b", 0, 100, 0), ("test", "only-unknown", 0, 0, 1),
         ("test", "web-estimate", 0, 0, 1),

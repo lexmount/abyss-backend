@@ -57,10 +57,11 @@ define_sql_function!(fn coalesce(value: Nullable<BigInt>, fallback: BigInt) -> B
 /// Omission markers take precedence over counters. Match only the Claude Web
 /// completion path after removing its query string.
 const EXCLUDED_INPUT: &str = "(EXISTS (SELECT 1 FROM json_each(llm_usage_events.metadata, '$.omitted') WHERE value = 'token_usage') OR (input_tokens > 0 AND cache_read_tokens = 0 AND cache_write_tokens = 0 AND \
-             COALESCE((SELECT path GLOB '/api/organizations/?*/chat_conversations/?*/completion' \
+             ((NULLIF(json_extract(metadata, '$.path'), '') IS NULL AND agent_name = 'claude-desktop' AND llm_provider = 'anthropic') OR \
+              COALESCE((SELECT path GLOB '/api/organizations/?*/chat_conversations/?*/completion' \
                  AND length(path) - length(replace(path, '/', '')) = 6 \
                  FROM (SELECT substr(json_extract(metadata, '$.path'), 1, \
-                    instr(json_extract(metadata, '$.path') || '?', '?') - 1) AS path)), FALSE)))";
+                    instr(json_extract(metadata, '$.path') || '?', '?') - 1) AS path)), FALSE))))";
 
 pub(super) fn compare(
     connection: &mut SqliteConnection,
