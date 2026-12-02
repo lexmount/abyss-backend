@@ -6,6 +6,7 @@
 //! backend-specific persistence stays behind the storage compatibility layer.
 
 /// Image attachment contracts and validation.
+pub mod annotations;
 pub mod attachments;
 /// Comparison chart contracts.
 pub mod comparison;

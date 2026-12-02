@@ -29,6 +29,7 @@ use crate::{
     usage::{
         IngestEventsRequest, IngestEventsResponse, RawEventListResponse, RawEventsQuery,
         SummaryFields, SummaryQuery, TokenUsageSummaryResponse, UsageEventResponse,
+        annotations::ResponseAnnotation,
         comparison::{ComparisonQuery, ComparisonResponse},
         preview::{ConversationPreview, PreviewQuery, Window},
         segments::{SegmentQuery, SegmentResponse},
@@ -106,11 +107,35 @@ pub fn router(state: AppState) -> Router {
             get(search_in_session),
         )
         .route(
+            "/v1/agent-usage/events/{event_pk}/annotations",
+            get(list_annotations).post(save_annotation),
+        )
+        .route(
             "/v1/agent-usage/events/{event_pk}/conversation",
             get(event_conversation),
         )
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+async fn list_annotations(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(event): Path<Uuid>,
+) -> Result<Json<Vec<ResponseAnnotation>>, AppError> {
+    let owner = state.identity.authenticate(&headers)?;
+    Ok(Json(state.storage.annotations(owner, event).await?))
+}
+
+async fn save_annotation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(event): Path<Uuid>,
+    Json(note): Json<ResponseAnnotation>,
+) -> Result<Json<()>, AppError> {
+    let owner = state.identity.authenticate(&headers)?;
+    state.storage.save_annotation(owner, event, note).await?;
+    Ok(Json(()))
 }
 
 async fn root(State(state): State<AppState>) -> Json<RootResponse> {
