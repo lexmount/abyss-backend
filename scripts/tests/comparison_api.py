@@ -156,6 +156,9 @@ def check_cache_read(base, prefix, token, key, other_token, admin_token):
                             "cache_write_tokens": write, "output_tokens": output,
                             "total_tokens": ordinary + read + write + output},
         })
+        if model == "only-unknown":
+            # Importers can omit the entire usage object, without a policy marker.
+            del events[-1]["token_usage"]
     # The companion response has output only and contributes no input uncertainty.
     events.append({**events[-1], "event_id": session + "-response", "event_type": "response",
                    "token_usage": {"output_tokens": 10, "total_tokens": 10}})
