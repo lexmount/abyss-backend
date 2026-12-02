@@ -110,28 +110,22 @@ pub(super) fn compare(
             .and(e::cache_read_tokens.eq(0_i64))
             .and(e::cache_write_tokens.eq(0_i64));
         let measured = diesel::dsl::not(excluded.clone());
-        let ordinary = coalesce(
-            sum_tokens(e::input_tokens).aggregate_filter(measured.clone()),
+        // Diesel constructs a SQL expression here. The host does no integer addition.
+        #[expect(clippy::arithmetic_side_effects, reason = "typed SQL expression")]
+        let input = e::input_tokens + e::cache_read_tokens + e::cache_write_tokens;
+        let read = coalesce(
+            sum_tokens(e::cache_read_tokens).aggregate_filter(measured.clone()),
             0_i64,
         );
-        let read = || {
-            coalesce(
-                sum_tokens(e::cache_read_tokens).aggregate_filter(measured.clone()),
-                0_i64,
-            )
-        };
-        let write = coalesce(
-            sum_tokens(e::cache_write_tokens).aggregate_filter(measured.clone()),
-            0_i64,
-        );
+        let comparable = coalesce(sum_tokens(input).aggregate_filter(measured), 0_i64);
         let statement = source
             .group_by((b::bucket, e::llm_provider, e::llm_model))
             .select((
                 b::bucket,
                 e::llm_provider,
                 e::llm_model,
-                read(),
-                ordinary + read() + write,
+                read,
+                comparable,
                 count(e::id).aggregate_filter(excluded.or(no_request_input)),
             ))
             .order((e::llm_provider, e::llm_model, b::bucket));
@@ -169,12 +163,29 @@ pub(super) fn compare(
         None => aggregate_by!("all".into_sql::<Text>(), b::bucket),
     };
 
-    // Facets retain the authorized time window before optional chart filters.
+    let options = filter_options(
+        connection,
+        &user_id,
+        timestamp_to_micros(first.start),
+        timestamp_to_micros(last.end),
+    )?;
+    Ok(ComparisonResponse::Usage { rows, options })
+}
+
+/// Authorized facet values before applying the chart's optional filters.
+fn filter_options(
+    connection: &mut SqliteConnection,
+    user_id: &str,
+    from: i64,
+    to: i64,
+) -> Result<Vec<ComparisonOption>, AppError> {
+    use llm_usage_events as e;
+
     let source = e::table
         .inner_join(devices::table)
-        .filter(e::user_id.eq(&user_id))
-        .filter(e::observed_at.ge(timestamp_to_micros(first.start)))
-        .filter(e::observed_at.lt(timestamp_to_micros(last.end)));
+        .filter(e::user_id.eq(user_id))
+        .filter(e::observed_at.ge(from))
+        .filter(e::observed_at.lt(to));
     let mut options = source
         .select(("agent".into_sql::<Text>(), e::agent_name))
         .union(source.select(("model".into_sql::<Text>(), e::llm_model)))
@@ -184,7 +195,7 @@ pub(super) fn compare(
     options.sort_by(|left, right| {
         (&left.dimension, &left.value).cmp(&(&right.dimension, &right.value))
     });
-    Ok(ComparisonResponse::Usage { rows, options })
+    Ok(options)
 }
 
 // The joined source lets optional predicates remain typed without boxing GROUP BY.
