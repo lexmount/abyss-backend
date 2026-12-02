@@ -24,6 +24,9 @@ def request(base, path, token, body):
 
 
 def run(base, token, prefix="/v1/agent-usage", other_token=None, admin_token=None):
+    from file_access_api import run as verify_file_access
+
+    verify_file_access(base, token, prefix, other_token)
     key = "comparison-" + str(uuid.uuid4())
     events = []
     fixtures = [

@@ -2,6 +2,7 @@
 
 mod annotations;
 mod comparison;
+mod file_access;
 mod repository;
 mod search;
 mod session_list;
@@ -31,6 +32,7 @@ use crate::{
         annotations::ResponseAnnotation,
         attachments::StoredImageAttachment,
         comparison::{ComparisonQuery, ComparisonResponse},
+        file_access::{Cursor, FileAccessPage},
         preview::{ConversationPreview, Window},
         segments::{SegmentResponse, ValidatedSegmentQuery},
         session_header::SessionHeaderResponse,
@@ -220,6 +222,15 @@ impl StorageBackend for PostgresEsBackend {
             })
             .await
         })
+    }
+
+    /// Returns requested file operations recorded in the owner's response events.
+    fn file_accesses(
+        &self,
+        owner: Uuid,
+        cursor: Option<Cursor>,
+    ) -> BoxedFuture<'_, Result<FileAccessPage, AppError>> {
+        Box::pin(self.run_db(move |connection| file_access::page(connection, owner, cursor)))
     }
 
     fn usage_comparison(

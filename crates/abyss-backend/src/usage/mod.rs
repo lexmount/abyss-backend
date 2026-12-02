@@ -14,6 +14,7 @@ mod conversation;
 /// Opaque diagnostic-capture ingest contracts.
 pub mod diagnostics;
 mod event;
+pub mod file_access;
 pub mod persistence;
 /// Previews of an event's conversation entries.
 pub mod preview;

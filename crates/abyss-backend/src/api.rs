@@ -31,6 +31,7 @@ use crate::{
         SummaryFields, SummaryQuery, TokenUsageSummaryResponse, UsageEventResponse,
         annotations::ResponseAnnotation,
         comparison::{ComparisonQuery, ComparisonResponse},
+        file_access::{FileAccessPage, FileAccessQuery},
         preview::{ConversationPreview, PreviewQuery, Window},
         segments::{SegmentQuery, SegmentResponse},
         session_header::SessionHeaderResponse,
@@ -83,6 +84,7 @@ pub fn router(state: AppState) -> Router {
             get(image_attachment),
         )
         .route("/v1/agent-usage/summary", get(usage_summary))
+        .route("/v1/agent-usage/file-accesses", get(file_accesses))
         .route("/v1/agent-usage/comparison", post(usage_comparison))
         .route("/v1/agent-usage/search", get(session_search))
         .route("/v1/agent-usage/sessions", get(list_sessions))
@@ -176,6 +178,17 @@ async fn ingest_events(
         .ingest_events(user_id, request, max_batch_size)
         .await?;
     Ok(Json(response))
+}
+
+async fn file_accesses(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<FileAccessQuery>,
+) -> Result<Json<FileAccessPage>, AppError> {
+    let owner = state.identity.authenticate(&headers)?;
+    Ok(Json(
+        state.storage.file_accesses(owner, query.cursor()?).await?,
+    ))
 }
 
 async fn usage_comparison(
