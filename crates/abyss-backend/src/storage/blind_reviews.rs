@@ -26,16 +26,21 @@ fn key(id: Uuid) -> String {
 
 fn load(connection: &mut Db, owner: Uuid, response: Uuid) -> Result<Candidate, AppError> {
     let output = event(connection, owner, response)?;
-    let request_pk = session_structure(connection, owner, output.session_pk)?
-        .request_for_response(response)
-        .ok_or_else(|| AppError::validation("Select a response with a recorded request.".into()))?;
-    let input = event(connection, owner, request_pk)?;
-    Candidate::read(
-        input.conversation.as_ref(),
-        output.conversation.as_ref(),
-        output.llm.model,
-        output.llm.provider,
-    )
+    let structure = session_structure(connection, owner, output.session_pk)?;
+    for request_pk in structure.requests_for_response(response) {
+        let input = event(connection, owner, request_pk)?;
+        if let Some(question) = Candidate::question(input.conversation.as_ref())? {
+            return Candidate::read(
+                question,
+                output.conversation.as_ref(),
+                output.llm.model,
+                output.llm.provider,
+            );
+        }
+    }
+    Err(AppError::validation(
+        "Select a response with a recorded user question.".into(),
+    ))
 }
 
 pub fn start(

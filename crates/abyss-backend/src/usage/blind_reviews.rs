@@ -67,26 +67,18 @@ pub struct Candidate {
     provider: String,
 }
 
+fn missing_text() -> AppError {
+    AppError::validation("Both responses need a recorded user question and assistant text.".into())
+}
+
 impl Candidate {
-    pub(crate) fn read(
-        request: Option<&Value>,
-        response: Option<&Value>,
-        model: String,
-        provider: String,
-    ) -> Result<Self, AppError> {
-        let invalid = || {
-            AppError::validation(
-                "Both responses need a recorded user question and assistant text.".into(),
-            )
+    /// A fully captured request without a user entry can inherit its question
+    /// from an earlier request along the same recorded context.
+    pub(crate) fn question(request: Option<&Value>) -> Result<Option<String>, AppError> {
+        let input = Conversation::read(request).ok_or_else(missing_text)?;
+        let Some(last) = input.entries.iter().rposition(|entry| entry.role == "user") else {
+            return Ok(None);
         };
-        let input = Conversation::read(request).ok_or_else(invalid)?;
-        // A tool-using exchange can end with tool results. Its question is the
-        // most recent user message, potentially split across adjacent blocks.
-        let last = input
-            .entries
-            .iter()
-            .rposition(|entry| entry.role == "user")
-            .ok_or_else(invalid)?;
         let message = &input.entries[..=last];
         let first = message
             .iter()
@@ -97,16 +89,28 @@ impl Candidate {
             .map(|entry| entry.text.as_str())
             .collect::<Vec<_>>()
             .join("\n");
+        if question.trim().is_empty() {
+            return Err(missing_text());
+        }
+        Ok(Some(question))
+    }
+
+    pub(crate) fn read(
+        question: String,
+        response: Option<&Value>,
+        model: String,
+        provider: String,
+    ) -> Result<Self, AppError> {
         let answer = Conversation::read(response)
-            .ok_or_else(invalid)?
+            .ok_or_else(missing_text)?
             .entries
             .into_iter()
             .filter(|entry| entry.role == "assistant")
             .map(|entry| entry.text)
             .collect::<Vec<_>>()
             .join("\n\n");
-        if question.trim().is_empty() || answer.trim().is_empty() {
-            return Err(invalid());
+        if answer.trim().is_empty() {
+            return Err(missing_text());
         }
         Ok(Self {
             question,
@@ -149,11 +153,17 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn sample(question: &str) -> Candidate {
-        let req = json!({"completeness":"complete","entries":[{"role":"user","text":question}]});
+    fn question(request: &Value) -> String {
+        Candidate::question(Some(request))
+            .expect("complete request")
+            .expect("user text")
+    }
+
+    fn sample(prompt: &str) -> Candidate {
+        let req = json!({"completeness":"complete","entries":[{"role":"user","text":prompt}]});
         let res = json!({"completeness":"complete","entries":[{"role":"reasoning","text":"secret"},{"role":"assistant","text":"Hi from MODEL-ONE"}]});
         Candidate::read(
-            Some(&req),
+            question(&req),
             Some(&res),
             "model-one".into(),
             "provider-one".into(),
@@ -192,8 +202,13 @@ mod tests {
         ]});
         let res =
             json!({"completeness":"complete","entries":[{"role":"assistant","text":"Eight."}]});
-        let candidate = Candidate::read(Some(&req), Some(&res), "model".into(), "provider".into())
-            .expect("tool-assisted response");
+        let candidate = Candidate::read(
+            question(&req),
+            Some(&res),
+            "model".into(),
+            "provider".into(),
+        )
+        .expect("tool-assisted response");
         assert_eq!(
             candidate.question, "how many\nbytes?",
             "only the last user message is compared"
@@ -208,8 +223,13 @@ mod tests {
         ]});
         let res =
             json!({"completeness":"complete","entries":[{"role":"assistant","text":"Answer"}]});
-        let split = Candidate::read(Some(&req), Some(&res), "model".into(), "provider".into())
-            .expect("split input");
+        let split = Candidate::read(
+            question(&req),
+            Some(&res),
+            "model".into(),
+            "provider".into(),
+        )
+        .expect("split input");
         let review =
             BlindReview::create([sample("one\ntwo"), split]).expect("identical question text");
         assert_eq!(

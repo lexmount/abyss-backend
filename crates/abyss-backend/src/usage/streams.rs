@@ -17,7 +17,7 @@ mod segmentation;
 mod timeline;
 mod turns;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
 use serde::Serialize;
@@ -152,12 +152,28 @@ pub struct SessionStructure {
 }
 
 impl SessionStructure {
-    /// Resolves a canonical response to the request side of its recorded exchange.
-    pub fn request_for_response(&self, response: Uuid) -> Option<Uuid> {
-        let exchange = self
-            .exchanges
-            .get(*self.event_to_exchange.get(&response)?)?;
-        (exchange.response.as_ref()?.pk == response).then_some(exchange.request.as_ref()?.pk)
+    /// Request keys from a canonical response back through its resolved context.
+    pub fn requests_for_response(&self, response: Uuid) -> impl Iterator<Item = Uuid> + '_ {
+        let mut next = self
+            .event_to_exchange
+            .get(&response)
+            .copied()
+            .filter(|&index| {
+                self.exchanges[index]
+                    .response
+                    .as_ref()
+                    .is_some_and(|side| side.pk == response)
+            });
+        let mut visited = HashSet::new();
+        std::iter::from_fn(move || {
+            let index = next.take()?;
+            if !visited.insert(index) {
+                return None;
+            }
+            let request = self.exchanges[index].request.as_ref()?;
+            next = self.bases[index].as_ref().ok().map(|(parent, _)| *parent);
+            Some(request.pk)
+        })
     }
 
     /// Derives the streams of one session from its events.
