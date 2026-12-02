@@ -119,6 +119,9 @@ curl \
 | `GET` | `/v1/agent-usage/search` | Search sessions through Elasticsearch or SQLite. |
 | `GET` | `/v1/agent-usage/sessions/{session_pk}/search` | Every hit of a query in one session (SQLite). |
 
+Before enabling score imports, upgrade every standalone dashboard proxy or deploy
+the dashboard and backend atomically. See the [rollout order](docs/attach-external-scores.md).
+
 A turn is one user input and all the work it causes; the backend reads only
 the `turn_id` an event declares. Turn counts (session list, summary `turns`,
 header `turn_count`) are, per session, the number of distinct `turn_id` values
