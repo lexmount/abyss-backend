@@ -3,7 +3,7 @@
 use crate::error::AppError;
 use diesel::{
     QueryableByName,
-    sql_types::{BigInt, Bool, Text},
+    sql_types::{BigInt, Json, Nullable, Text},
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -58,8 +58,63 @@ pub struct Example {
     pub session_pk: String,
     #[diesel(sql_type = Text)]
     pub source_event: String,
-    #[diesel(sql_type = Bool)]
-    pub source_incomplete: bool,
+    #[diesel(embed)]
+    #[serde(flatten)]
+    pub capture: SourceCapture,
+}
+
+/// Only the recorded completeness and category names accompany edited text.
+#[derive(Serialize, QueryableByName)]
+pub struct SourceCapture {
+    #[diesel(sql_type = Nullable<Text>)]
+    pub completeness: Option<String>,
+    #[diesel(sql_type = Json, deserialize_as = serde_json::Value)]
+    pub omitted: OmittedCategories,
+}
+
+#[derive(Serialize)]
+#[serde(transparent)]
+pub struct OmittedCategories(Box<[String]>);
+
+impl From<serde_json::Value> for OmittedCategories {
+    fn from(value: serde_json::Value) -> Self {
+        // Legacy free-form metadata uses the same missing/malformed semantics as the event API.
+        Self(Box::<[String]>::deserialize(value).unwrap_or_default())
+    }
+}
+
+/// Initial input contains only the user text blocks from the initiating request's new part.
+#[derive(Serialize, QueryableByName)]
+pub struct ExampleDraft {
+    #[diesel(sql_type = Text)]
+    pub input: String,
+    #[diesel(embed)]
+    #[serde(flatten)]
+    pub capture: SourceCapture,
+}
+
+pub const PAGE_SIZE: usize = 20;
+
+#[derive(Serialize)]
+pub struct ExamplePage {
+    pub items: Box<[Example]>,
+    pub next_before: Option<i64>,
+}
+
+impl ExamplePage {
+    /// Storage fetches one extra row to prove another page exists.
+    pub fn from_rows(mut rows: Vec<Example>) -> Self {
+        let next_before = if rows.len() > PAGE_SIZE {
+            rows.truncate(PAGE_SIZE);
+            rows.last().map(|item| item.position)
+        } else {
+            None
+        };
+        Self {
+            items: rows.into_boxed_slice(),
+            next_before,
+        }
+    }
 }
 
 #[cfg(test)]

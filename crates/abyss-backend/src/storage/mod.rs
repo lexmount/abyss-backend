@@ -16,7 +16,7 @@ use std::{future::Future, pin::Pin, sync::Arc};
 
 use uuid::Uuid;
 
-use crate::usage::examples::{Example, ExampleQuery, SaveExample};
+use crate::usage::examples::{ExampleDraft, ExamplePage, ExampleQuery, SaveExample};
 use crate::{
     config::Config,
     error::AppError,
@@ -90,12 +90,19 @@ pub trait StorageBackend: Send + Sync {
         value: SaveExample,
     ) -> BoxedFuture<'_, Result<(), AppError>>;
 
-    /// Pages through the owner's saved examples, optionally matching a named dataset.
+    /// Loads the source's new user inputs and capture status.
+    fn example_draft(
+        &self,
+        owner: Uuid,
+        event: Uuid,
+    ) -> BoxedFuture<'_, Result<ExampleDraft, AppError>>;
+
+    /// Pages through the owner’s saved examples, optionally matching a named dataset.
     fn list_examples(
         &self,
         owner: Uuid,
         query: ExampleQuery,
-    ) -> BoxedFuture<'_, Result<Box<[Example]>, AppError>>;
+    ) -> BoxedFuture<'_, Result<ExamplePage, AppError>>;
 
     /// Aggregates comparison buckets without loading event content.
     fn usage_comparison(

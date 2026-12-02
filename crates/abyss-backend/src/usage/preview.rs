@@ -103,8 +103,6 @@ pub struct ConversationPreview {
     pub event_pk: Uuid,
     /// Completeness the collector reported for the conversation.
     pub completeness: Option<String>,
-    /// The source conversation or a category of captured content was omitted.
-    pub source_incomplete: bool,
     /// Number of entries in the full conversation.
     pub entries_total: usize,
     /// The chosen runs in order.
@@ -160,7 +158,6 @@ pub fn preview(event: UsageEventResponse, window: &Window) -> ConversationPrevie
     let entries_total = entries.len();
     ConversationPreview {
         event_pk: event.id,
-        source_incomplete: completeness.as_deref() != Some("complete") || !event.omitted.is_empty(),
         completeness,
         entries_total,
         chunks,

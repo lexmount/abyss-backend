@@ -23,6 +23,7 @@ postgres-es = [
 sqlite-fts = [
     "dep:diesel",
     "diesel/sqlite",
+    "diesel/serde_json",
     "diesel/returning_clauses_for_sqlite_3_35",
     "dep:diesel_migrations",
     "diesel_migrations/sqlite",

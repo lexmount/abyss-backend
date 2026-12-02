@@ -16,7 +16,7 @@ mod session_titles;
 use diesel::{Connection, QueryDsl, RunQueryDsl, SqliteConnection, dsl::count_star};
 use uuid::Uuid;
 
-use crate::usage::examples::{Example, ExampleQuery, SaveExample};
+use crate::usage::examples::{ExampleDraft, ExamplePage, ExampleQuery, SaveExample};
 use crate::{
     config::Config,
     error::AppError,
@@ -189,11 +189,22 @@ impl StorageBackend for SqliteFtsBackend {
             .await
         })
     }
+    fn example_draft(
+        &self,
+        owner: Uuid,
+        event: Uuid,
+    ) -> BoxedFuture<'_, Result<ExampleDraft, AppError>> {
+        Box::pin(async move {
+            self.run_db(move |connection| example_repository::draft(connection, owner, event))
+                .await
+        })
+    }
+
     fn list_examples(
         &self,
         owner: Uuid,
         query: ExampleQuery,
-    ) -> BoxedFuture<'_, Result<Box<[Example]>, AppError>> {
+    ) -> BoxedFuture<'_, Result<ExamplePage, AppError>> {
         Box::pin(async move {
             self.run_db(move |connection| example_repository::list(connection, owner, &query))
                 .await
