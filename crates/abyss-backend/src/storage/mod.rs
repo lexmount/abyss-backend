@@ -28,6 +28,7 @@ use crate::{
         annotations::ResponseAnnotation,
         attachments::StoredImageAttachment,
         comparison::{ComparisonQuery, ComparisonResponse},
+        file_access::{FileAccessPage, FileAccessQuery},
         preview::{ConversationPreview, Window},
         segments::{SegmentResponse, ValidatedSegmentQuery},
         session_header::SessionHeaderResponse,
@@ -96,6 +97,13 @@ pub trait StorageBackend: Send + Sync {
         query: SummaryQuery,
         summary_limit: i64,
     ) -> BoxedFuture<'_, Result<SummaryResponse, AppError>>;
+
+    /// Returns requested file operations recorded in the owner's response events.
+    fn file_accesses(
+        &self,
+        owner: Uuid,
+        filters: FileAccessQuery,
+    ) -> BoxedFuture<'_, Result<FileAccessPage, AppError>>;
 
     /// Aggregates comparison buckets without loading event content.
     fn usage_comparison(

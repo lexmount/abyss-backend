@@ -1,0 +1,1 @@
+DROP INDEX llm_usage_events_file_page_idx;

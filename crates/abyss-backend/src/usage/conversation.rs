@@ -22,6 +22,9 @@ enum Completeness {
 #[derive(Clone, Deserialize)]
 pub struct Entry {
     pub role: String,
+    /// Harness tool name from the observed call.
+    #[serde(default)]
+    pub name: Option<String>,
     /// Visible text; a tool call's input, a tool result's output.
     pub text: String,
     /// Identifier pairing a tool call with its result; tool entries only.
