@@ -3,16 +3,17 @@
 use super::{FileRequest, Operation};
 use crate::usage::conversation::Entry;
 use serde_json::Value;
+use typed_path::Utf8WindowsPath;
 
 pub(super) fn file_requests(agent: &str, platform: &str, entry: Entry) -> Vec<FileRequest> {
     if agent == "codex" && entry.name.as_deref() == Some("apply_patch") {
-        return patch_requests(&entry.text).unwrap_or_default();
+        return patch_requests(&entry.text, platform).unwrap_or_default();
     }
     file_request(agent, platform, entry).into_iter().collect()
 }
 
 /// Patch content lines carry a diff prefix. Only top-level file headers identify targets.
-fn patch_requests(input: &str) -> Option<Vec<FileRequest>> {
+fn patch_requests(input: &str, platform: &str) -> Option<Vec<FileRequest>> {
     let mut lines = input.trim().lines();
     if lines.next().map(str::trim) != Some("*** Begin Patch")
         || lines.next_back().map(str::trim) != Some("*** End Patch")
@@ -33,16 +34,20 @@ fn patch_requests(input: &str) -> Option<Vec<FileRequest>> {
     while let Some(line) = lines.next() {
         let header = line.trim();
         if let Some(path) = header.strip_prefix("*** Add File: ") {
-            requests.push(patch_target(path)?);
+            requests.extend(patch_target(path, platform));
             while lines.next_if(|line| line.starts_with('+')).is_some() {}
         } else if let Some(path) = header.strip_prefix("*** Delete File: ") {
-            requests.push(patch_target(path)?);
+            requests.extend(patch_target(path, platform));
         } else {
-            requests.push(patch_target(header.strip_prefix("*** Update File: ")?)?);
+            requests.extend(patch_target(
+                header.strip_prefix("*** Update File: ")?,
+                platform,
+            ));
             if let Some(moved) = lines.next_if(|line| line.starts_with("*** Move to: ")) {
-                requests.push(patch_target(
+                requests.extend(patch_target(
                     moved.trim_end().strip_prefix("*** Move to: ")?,
-                )?);
+                    platform,
+                ));
             }
             // A blank line or a space-prefixed header inside a hunk is context.
             while lines
@@ -59,8 +64,8 @@ fn patch_requests(input: &str) -> Option<Vec<FileRequest>> {
     Some(requests)
 }
 
-fn patch_target(path: &str) -> Option<FileRequest> {
-    file_path(path).then(|| FileRequest {
+fn patch_target(path: &str, platform: &str) -> Option<FileRequest> {
+    platform_file_path(path, platform).then(|| FileRequest {
         operation: Operation::Write,
         path: path.to_owned(),
         tool: "apply_patch".to_owned(),
@@ -73,7 +78,7 @@ fn file_request(agent: &str, platform: &str, entry: Entry) -> Option<FileRequest
     let path = |key: &str| {
         args.get(key)?
             .as_str()
-            .filter(|p| file_path(p))
+            .filter(|p| platform_file_path(p, platform))
             .map(str::to_owned)
     };
     let (operation, path) = match (agent, tool.as_str()) {
@@ -117,6 +122,14 @@ fn file_path(path: &str) -> bool {
         && !matches!(path.rsplit(['/', '\\']).next(), Some("" | "." | ".."))
 }
 
+/// A drive designator or UNC share root has no file component on Windows,
+/// regardless of which operating system hosts the event service.
+fn platform_file_path(path: &str, platform: &str) -> bool {
+    file_path(path)
+        && (!platform.eq_ignore_ascii_case("windows")
+            || Utf8WindowsPath::new(path).file_name().is_some())
+}
+
 fn posix_platform(platform: &str) -> bool {
     matches!(platform, "linux" | "macos" | "darwin")
 }
@@ -138,8 +151,9 @@ fn shell_request(command: &str, workdir: Option<&str>) -> Option<(Operation, Str
             .cloned()
     };
     let (operation, target) = match program.as_str() {
-        "cat" | "/bin/cat" | "/usr/bin/cat" if args.len() == 1 => {
-            Some((Operation::Read, operand()?))
+        "cat" | "/bin/cat" | "/usr/bin/cat" => {
+            let target = operand()?;
+            (args.len() == 1).then_some((Operation::Read, target))
         }
         "sh" | "bash" | "python" | "python3" | "/bin/sh" | "/bin/bash" | "/usr/bin/python3" => {
             Some((Operation::Execute, operand()?))
@@ -151,10 +165,9 @@ fn shell_request(command: &str, workdir: Option<&str>) -> Option<(Operation, Str
         {
             Some((Operation::Execute, operand()?))
         }
-        _ if args.is_empty()
-            && (program.starts_with("./")
-                || program.starts_with("../")
-                || program.starts_with('/'))
+        _ if (program.starts_with("./")
+            || program.starts_with("../")
+            || program.starts_with('/'))
             && file_path(program) =>
         {
             Some((Operation::Execute, program.clone()))
@@ -225,12 +238,26 @@ mod tests {
     #[test]
     fn patch_headers_locate_writes_without_treating_file_content_as_targets() {
         let patch = "*** Begin Patch\n*** Environment ID: local\n*** Add File: src/one.rs   \n+*** Add File: not-a-target\n*** Update File: old.txt\n*** Move to: next  file.txt   \n@@\n-a\n\n *** Add File: context-only\n+b\n*** End Patch";
-        let requests = patch_requests(patch).unwrap();
+        let requests = patch_requests(patch, "linux").unwrap();
         assert_eq!(
             requests.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
             ["src/one.rs", "old.txt", "next  file.txt"]
         );
-        assert!(patch_requests("*** Begin Patch\n*** Add File: unfinished").is_none());
+        assert!(patch_requests("*** Begin Patch\n*** Add File: unfinished", "linux").is_none());
+    }
+
+    #[test]
+    fn directories_do_not_discard_sibling_file_requests() {
+        let patch = "*** Begin Patch\n*** Add File: known.txt\n+data\n*** Delete File: cache/\n*** End Patch";
+        let requests = patch_requests(patch, "linux").unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].path, "known.txt");
+        for root in ["C:", r"\\nas\team", "//nas/team", r"\\?\UNC\nas\team"] {
+            assert!(!platform_file_path(root, "windows"), "{root}");
+        }
+        for file in ["C:notes.txt", r"\\nas\team\notes.txt"] {
+            assert!(platform_file_path(file, "windows"), "{file}");
+        }
     }
 
     #[test]
@@ -267,7 +294,7 @@ mod tests {
             (
                 "claude-code",
                 "Bash",
-                json!({"command":"./script.sh"}),
+                json!({"command":"./script.sh sample.txt"}),
                 "execute",
                 "./script.sh",
             ),
