@@ -2,14 +2,14 @@
 
 use std::collections::{HashMap, hash_map::Entry};
 
-use jiff::Timestamp;
+use caseless::default_case_fold_str;
+use jiff::{RoundMode, Timestamp, TimestampRound, Unit};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
 use super::{conversation::Conversation, streams::SessionStructure};
 use crate::error::AppError;
-use crate::search::matching::fold::lowercase_literal;
 
 mod tools;
 
@@ -56,9 +56,21 @@ impl FileAccessQuery {
                 "limit must be between 1 and 100".to_owned(),
             ));
         }
-        self.q = lowercase_literal(self.q.trim());
+        self.q = default_case_fold_str(self.q.trim());
         Ok(self)
     }
+}
+
+/// Stored event times have microsecond precision. Compare an unaligned lower bound
+/// strictly above its floor and an unaligned upper bound inclusively at its floor.
+pub fn floor_to_microsecond(bound: Timestamp) -> Timestamp {
+    bound
+        .round(
+            TimestampRound::new()
+                .smallest(Unit::Microsecond)
+                .mode(RoundMode::Floor),
+        )
+        .expect("a microsecond floor stays within the timestamp range")
 }
 
 pub const SCAN_SIZE: u16 = 32;
@@ -136,7 +148,7 @@ impl FileAccessPage {
                 .filter(|_| filters.before_id == Some(observation.event_pk))
                 .unwrap_or(0);
             let matches_session = filters.q.is_empty()
-                || lowercase_literal(&observation.session_id).contains(&filters.q);
+                || default_case_fold_str(&observation.session_id).contains(&filters.q);
             let mut requests = Vec::new();
             let mut full = false;
             for (index, request) in conversation
@@ -154,8 +166,8 @@ impl FileAccessPage {
                     .as_ref()
                     .is_some_and(|op| *op != request.operation)
                     || !(matches_session
-                        || lowercase_literal(&request.path).contains(&filters.q)
-                        || lowercase_literal(&request.tool).contains(&filters.q))
+                        || default_case_fold_str(&request.path).contains(&filters.q)
+                        || default_case_fold_str(&request.tool).contains(&filters.q))
                 {
                     continue;
                 }
@@ -206,6 +218,19 @@ impl FileAccessPage {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn microsecond_floors_preserve_extreme_and_pre_epoch_bounds() {
+        assert_eq!(floor_to_microsecond(Timestamp::MIN), Timestamp::MIN);
+        let max = floor_to_microsecond(Timestamp::MAX);
+        assert!(
+            max <= Timestamp::MAX,
+            "the maximum floor stays representable"
+        );
+        assert_eq!(max.as_nanosecond().rem_euclid(1_000), 0);
+        let almost_epoch = Timestamp::from_nanosecond(-1).unwrap();
+        assert_eq!(floor_to_microsecond(almost_epoch).as_nanosecond(), -1_000);
+    }
 
     #[test]
     fn offset_counts_all_extracted_requests_even_when_siblings_do_not_match() {

@@ -7,7 +7,9 @@ use super::{
 };
 use crate::{
     error::AppError,
-    usage::file_access::{FileAccessPage, FileAccessQuery, Observation, SCAN_SIZE},
+    usage::file_access::{
+        FileAccessPage, FileAccessQuery, Observation, SCAN_SIZE, floor_to_microsecond,
+    },
 };
 use diesel::{
     dsl::sql,
@@ -48,10 +50,22 @@ pub(super) fn page(
             query = query.filter(devices::platform.eq(platform));
         }
         if let Some(from) = filters.from {
-            query = query.filter(e::observed_at.ge(timestamp_to_micros(from)));
+            let floor = floor_to_microsecond(from);
+            let time = timestamp_to_micros(floor);
+            query = if from == floor {
+                query.filter(e::observed_at.ge(time))
+            } else {
+                query.filter(e::observed_at.gt(time))
+            };
         }
         if let Some(to) = filters.to {
-            query = query.filter(e::observed_at.lt(timestamp_to_micros(to)));
+            let floor = floor_to_microsecond(to);
+            let time = timestamp_to_micros(floor);
+            query = if to == floor {
+                query.filter(e::observed_at.lt(time))
+            } else {
+                query.filter(e::observed_at.le(time))
+            };
         }
         if let Some((before, id)) = filters.before.zip(filters.before_id) {
             let time = timestamp_to_micros(before);

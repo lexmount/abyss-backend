@@ -14,12 +14,6 @@ pub fn fold_char(character: char) -> char {
     }
 }
 
-/// Literal queries without character offsets can keep lowercase expansions.
-#[must_use]
-pub fn lowercase_literal(text: &str) -> String {
-    text.chars().flat_map(char::to_lowercase).collect()
-}
-
 /// Folds every character of `text`. The result has as many characters as
 /// `text`, so a character position in it is the same position in `text`.
 #[must_use]

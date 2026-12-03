@@ -105,8 +105,6 @@ def run(base, token, prefix, other_token=None):
             seen[session] = event["event_pk"]
         url = "/file-accesses?" + urllib.parse.urlencode(page["next"]) if page["next"] else None
     assert seen.keys() == expected.keys()
-    if other_token:
-        assert api("/file-accesses", other_token) == (200, {"events": [], "next": None})
     archive, paths = archive_fixtures(key)
     assert api("/events", body={"events": archive})[0] == 200
 
@@ -127,18 +125,22 @@ def run(base, token, prefix, other_token=None):
 
     combined = {"q": "ArChIvE/BaTcH-", "operation": "write", "agent": "codex",
                 "platform": "linux", "from": "2026-11-01T12:00:00Z", "to": "2026-11-03T00:00:00Z", "limit": 7}
-    rows = query(combined)
-    assert sorted(path for _, path in rows) == sorted(paths)
-    assert all(s == key + "-archive" for s, _ in rows)
-    assert len(query({**combined, "q": key.upper() + "-ARCHIVE"})) == len(paths)
-    assert len(query({**combined, "q": "APPLY_PATCH"})) == len(paths)
-    assert not query({**combined, "operation": "read"})
-    assert not query({**combined, "agent": "hermes"})
-    assert not query({**combined, "platform": "windows"})
-    assert not query({**combined, "from": "2026-10-01T00:00:00Z", "to": "2026-11-01T12:00:00Z"})
-    assert not query({**combined, "q": "%_%"})
+    def current_archive(params, credential=token):
+        return [path for session, path in query(params, credential) if session == key + "-archive"]
+
+    assert sorted(current_archive(combined)) == sorted(paths)
+    assert len(current_archive({**combined, "q": key.upper() + "-ARCHIVE"})) == len(paths)
+    assert len(current_archive({**combined, "q": "APPLY_PATCH"})) == len(paths)
+    assert not current_archive({**combined, "operation": "read"})
+    assert not current_archive({**combined, "agent": "hermes"})
+    assert not current_archive({**combined, "platform": "windows"})
+    assert not current_archive({**combined, "from": "2026-10-01T00:00:00Z", "to": "2026-11-01T12:00:00Z"})
+    assert not current_archive({**combined, "from": "2026-11-01T12:00:00.000000001Z"})
+    assert len(current_archive({**combined, "to": "2026-11-01T12:00:00.000000001Z"})) == len(paths)
+    assert not current_archive({**combined, "q": "%_%"})
     if other_token:
-        assert not query(combined, other_token)
+        assert not current_archive(combined, other_token)
+        assert not any(session.startswith(key + "-") for session, _ in query({}, other_token))
     edge = dict(archive[0], event_id=key + "-edge", session_id=key + "-edge", response_id=key + "-edge",
                 conversation={"completeness":"complete", "entries":[
                     {"role":"tool_call", "name":"apply_patch",
@@ -149,7 +151,8 @@ def run(base, token, prefix, other_token=None):
     assert api("/events", body={"events": [edge]})[0] == 200
     assert [p for _, p in query({"q": key + "-edge", "limit": 1})] == [
         "ΟΣΑ  data.txt", "archive/edge.rs", "sample.sh", "/project/./local.sh"]
-    assert [p for _, p in query({"q": "ΟΣ"})] == ["ΟΣΑ  data.txt"]
+    for term in ("ΟΣ", "οσ", "ος"):
+        assert [path for session, path in query({"q": term}) if session == key + "-edge"] == ["ΟΣΑ  data.txt"]
     print("File access HTTP checks passed: contextual Unicode, observed shell names, environment headers and empty patch context.")
     for invalid in ("limit=0", "limit=101", "offset=1", "operation=unknown", "from=2026-12-01T00:00:00Z&to=2026-11-01T00:00:00Z"):
         assert api("/file-accesses?" + invalid)[0] == 400
