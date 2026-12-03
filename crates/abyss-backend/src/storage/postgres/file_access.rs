@@ -4,7 +4,7 @@ use super::repository::session_structure;
 use crate::db::schema::{devices, llm_usage_events};
 use crate::{
     error::AppError,
-    usage::file_access::{Cursor, FileAccessPage, Observation, PAGE_SIZE},
+    usage::file_access::{FileAccessPage, FileAccessQuery, Observation, SCAN_SIZE},
 };
 use diesel::prelude::*;
 use jiff_diesel::ToDiesel as _;
@@ -23,7 +23,7 @@ type Row = (
 pub(super) fn page(
     connection: &mut PgConnection,
     owner: Uuid,
-    cursor: Option<Cursor>,
+    filters: &FileAccessQuery,
 ) -> Result<FileAccessPage, AppError> {
     connection
         .build_transaction()
@@ -47,16 +47,37 @@ pub(super) fn page(
                 ))
                 .order((e::observed_at.desc(), e::id.desc()))
                 .into_boxed();
-            if let Some(cursor) = cursor {
-                let time = cursor.before.to_diesel();
-                query = query.filter(
-                    e::observed_at
-                        .lt(time)
-                        .or(e::observed_at.eq(time).and(e::id.lt(cursor.before_id))),
-                );
+            if let Some(agent) = &filters.agent {
+                query = query.filter(e::agent_name.eq(agent));
+            }
+            if let Some(platform) = &filters.platform {
+                query = query.filter(devices::platform.eq(platform));
+            }
+            if let Some(from) = filters.from {
+                query = query.filter(e::observed_at.ge(from.to_diesel()));
+            }
+            if let Some(to) = filters.to {
+                query = query.filter(e::observed_at.lt(to.to_diesel()));
+            }
+            if let Some((before, id)) = filters.before.zip(filters.before_id) {
+                let time = before.to_diesel();
+
+                query = if filters.offset.is_some() {
+                    query.filter(
+                        e::observed_at
+                            .lt(time)
+                            .or(e::observed_at.eq(time).and(e::id.le(id))),
+                    )
+                } else {
+                    query.filter(
+                        e::observed_at
+                            .lt(time)
+                            .or(e::observed_at.eq(time).and(e::id.lt(id))),
+                    )
+                };
             }
             let rows = query
-                .limit(i64::from(PAGE_SIZE.saturating_add(1)))
+                .limit(i64::from(SCAN_SIZE.saturating_add(1)))
                 .load::<Row>(connection)?;
             let observations = rows
                 .into_iter()
@@ -80,7 +101,7 @@ pub(super) fn page(
                     },
                 )
                 .collect();
-            FileAccessPage::from_observations(observations, |session_pk| {
+            FileAccessPage::from_observations(observations, filters, |session_pk| {
                 session_structure(connection, owner, session_pk)
             })
         })

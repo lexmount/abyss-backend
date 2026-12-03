@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     error::AppError,
-    usage::file_access::{Cursor, FileAccessPage, Observation, PAGE_SIZE},
+    usage::file_access::{FileAccessPage, FileAccessQuery, Observation, SCAN_SIZE},
 };
 use diesel::prelude::*;
 use uuid::Uuid;
@@ -17,7 +17,7 @@ type Row = (String, String, String, i64, String, String, String);
 pub(super) fn page(
     connection: &mut SqliteConnection,
     owner: Uuid,
-    cursor: Option<Cursor>,
+    filters: &FileAccessQuery,
 ) -> Result<FileAccessPage, AppError> {
     connection.transaction(|connection| {
         use llm_usage_events as e;
@@ -37,16 +37,37 @@ pub(super) fn page(
             ))
             .order((e::observed_at.desc(), e::id.desc()))
             .into_boxed();
-        if let Some(cursor) = cursor {
-            let time = timestamp_to_micros(cursor.before);
-            query = query.filter(
-                e::observed_at.lt(time).or(e::observed_at
-                    .eq(time)
-                    .and(e::id.lt(cursor.before_id.to_string()))),
-            );
+        if let Some(agent) = &filters.agent {
+            query = query.filter(e::agent_name.eq(agent));
+        }
+        if let Some(platform) = &filters.platform {
+            query = query.filter(devices::platform.eq(platform));
+        }
+        if let Some(from) = filters.from {
+            query = query.filter(e::observed_at.ge(timestamp_to_micros(from)));
+        }
+        if let Some(to) = filters.to {
+            query = query.filter(e::observed_at.lt(timestamp_to_micros(to)));
+        }
+        if let Some((before, id)) = filters.before.zip(filters.before_id) {
+            let time = timestamp_to_micros(before);
+            let id = id.to_string();
+            query = if filters.offset.is_some() {
+                query.filter(
+                    e::observed_at
+                        .lt(time)
+                        .or(e::observed_at.eq(time).and(e::id.le(id))),
+                )
+            } else {
+                query.filter(
+                    e::observed_at
+                        .lt(time)
+                        .or(e::observed_at.eq(time).and(e::id.lt(id))),
+                )
+            };
         }
         let rows = query
-            .limit(i64::from(PAGE_SIZE.saturating_add(1)))
+            .limit(i64::from(SCAN_SIZE.saturating_add(1)))
             .load::<Row>(connection)?;
         let observations = rows
             .into_iter()
@@ -66,7 +87,7 @@ pub(super) fn page(
                 },
             )
             .collect::<Result<Vec<_>, AppError>>()?;
-        FileAccessPage::from_observations(observations, |session_pk| {
+        FileAccessPage::from_observations(observations, filters, |session_pk| {
             session_structure(connection, owner, session_pk)
         })
     })

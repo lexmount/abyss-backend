@@ -28,7 +28,7 @@ use crate::{
         annotations::ResponseAnnotation,
         attachments::StoredImageAttachment,
         comparison::{ComparisonQuery, ComparisonResponse},
-        file_access::{Cursor, FileAccessPage},
+        file_access::{FileAccessPage, FileAccessQuery},
         preview::{ConversationPreview, Window},
         segments::{SegmentResponse, ValidatedSegmentQuery},
         session_header::SessionHeaderResponse,
@@ -102,7 +102,7 @@ pub trait StorageBackend: Send + Sync {
     fn file_accesses(
         &self,
         owner: Uuid,
-        cursor: Option<Cursor>,
+        filters: FileAccessQuery,
     ) -> BoxedFuture<'_, Result<FileAccessPage, AppError>>;
 
     /// Aggregates comparison buckets without loading event content.

@@ -41,6 +41,29 @@ def fixtures(key):
     return events, expected
 
 
+def archive_fixtures(key):
+    """Two tied multi-file responses behind several batches of newer unrelated responses."""
+    events, _ = fixtures(key)
+    template = events[-1]
+    session = f"{key}-archive"
+    common = dict(template, session_id=session, turn_id=session + "-turn", observed_at="2026-11-01T12:00:00Z")
+    paths = []
+    archive = []
+    for batch in range(2):
+        targets = [f"archive/batch-{batch}/report-{n:03}.csv" for n in range(36)]
+        paths.extend(targets)
+        patch = "*** Begin Patch\n" + "".join(f"*** Add File: {path}\n+trial\n" for path in targets) + "*** End Patch"
+        response = f"{session}-patch-{batch}"
+        archive.append(dict(common, event_id=response, response_id=response,
+                            conversation={"completeness": "complete", "entries": [
+                                {"role": "tool_call", "name": "apply_patch", "text": patch}]}))
+    for n in range(97):
+        event_id = f"{session}-unrelated-{n}"
+        archive.append(dict(common, event_id=event_id, response_id=event_id,
+                            observed_at="2026-11-02T12:00:00Z", conversation=template["conversation"]))
+    return archive, paths
+
+
 def run(base, token, prefix, other_token=None):
     def api(path, credential=token, body=None):
         headers = {"Content-Type": "application/json"}
@@ -84,4 +107,39 @@ def run(base, token, prefix, other_token=None):
     assert seen.keys() == expected.keys()
     if other_token:
         assert api("/file-accesses", other_token) == (200, {"events": [], "next": None})
+    archive, paths = archive_fixtures(key)
+    assert api("/events", body={"events": archive})[0] == 200
+
+    def query(params, credential=token):
+        cursor, seen_cursors, results = {}, set(), []
+        while True:
+            status, page = api("/file-accesses?" + urllib.parse.urlencode({**params, **cursor}), credential)
+            assert status == 200, status
+            rows = [(e["session_id"], req["path"]) for e in page["events"] for req in e["requests"]]
+            assert len(rows) <= params.get("limit", 25)
+            results.extend(rows)
+            cursor = page["next"]
+            if not cursor:
+                return results
+            marker = tuple(sorted(cursor.items()))
+            assert marker not in seen_cursors, "cursor did not advance"
+            seen_cursors.add(marker)
+
+    combined = {"q": "ArChIvE/BaTcH-", "operation": "write", "agent": "codex",
+                "platform": "linux", "from": "2026-11-01T12:00:00Z", "to": "2026-11-03T00:00:00Z", "limit": 7}
+    rows = query(combined)
+    assert sorted(path for _, path in rows) == sorted(paths)
+    assert all(s == key + "-archive" for s, _ in rows)
+    assert len(query({**combined, "q": key.upper() + "-ARCHIVE"})) == len(paths)
+    assert len(query({**combined, "q": "APPLY_PATCH"})) == len(paths)
+    assert not query({**combined, "operation": "read"})
+    assert not query({**combined, "agent": "hermes"})
+    assert not query({**combined, "platform": "windows"})
+    assert not query({**combined, "from": "2026-10-01T00:00:00Z", "to": "2026-11-01T12:00:00Z"})
+    assert not query({**combined, "q": "%_%"})
+    if other_token:
+        assert not query(combined, other_token)
+    for invalid in ("limit=0", "limit=101", "offset=1", "operation=unknown", "from=2026-12-01T00:00:00Z&to=2026-11-01T00:00:00Z"):
+        assert api("/file-accesses?" + invalid)[0] == 400
+    print("File access HTTP checks passed: 72 matching files across tied multi-file responses, 97 sparse responses, combined filters, deep search and isolation.")
     print("File access HTTP checks passed: attribution, read/write/execute, failed request, replay, scope and cursor.")

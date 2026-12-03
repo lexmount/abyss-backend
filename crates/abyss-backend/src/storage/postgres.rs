@@ -32,7 +32,7 @@ use crate::{
         annotations::ResponseAnnotation,
         attachments::StoredImageAttachment,
         comparison::{ComparisonQuery, ComparisonResponse},
-        file_access::{Cursor, FileAccessPage},
+        file_access::{FileAccessPage, FileAccessQuery},
         preview::{ConversationPreview, Window},
         segments::{SegmentResponse, ValidatedSegmentQuery},
         session_header::SessionHeaderResponse,
@@ -228,9 +228,9 @@ impl StorageBackend for PostgresEsBackend {
     fn file_accesses(
         &self,
         owner: Uuid,
-        cursor: Option<Cursor>,
+        filters: FileAccessQuery,
     ) -> BoxedFuture<'_, Result<FileAccessPage, AppError>> {
-        Box::pin(self.run_db(move |connection| file_access::page(connection, owner, cursor)))
+        Box::pin(self.run_db(move |connection| file_access::page(connection, owner, &filters)))
     }
 
     fn usage_comparison(

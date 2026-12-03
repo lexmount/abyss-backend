@@ -187,7 +187,10 @@ async fn file_accesses(
 ) -> Result<Json<FileAccessPage>, AppError> {
     let owner = state.identity.authenticate(&headers)?;
     Ok(Json(
-        state.storage.file_accesses(owner, query.cursor()?).await?,
+        state
+            .storage
+            .file_accesses(owner, query.validate()?)
+            .await?,
     ))
 }
 
