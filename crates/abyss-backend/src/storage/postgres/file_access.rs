@@ -6,7 +6,11 @@ use crate::{
     error::AppError,
     usage::file_access::{FileAccessPage, FileAccessQuery, Observation, SCAN_SIZE},
 };
-use diesel::prelude::*;
+use diesel::{
+    dsl::sql,
+    prelude::*,
+    sql_types::{Bool, Timestamptz, Uuid as SqlUuid},
+};
 use jiff_diesel::ToDiesel as _;
 use uuid::Uuid;
 
@@ -62,19 +66,20 @@ pub(super) fn page(
             if let Some((before, id)) = filters.before.zip(filters.before_id) {
                 let time = before.to_diesel();
 
-                query = if filters.offset.is_some() {
-                    query.filter(
-                        e::observed_at
-                            .lt(time)
-                            .or(e::observed_at.eq(time).and(e::id.le(id))),
-                    )
+                // Keep the pair in a single index range, including at tied timestamps.
+                let operator = if filters.offset.is_some() {
+                    " <= ("
                 } else {
-                    query.filter(
-                        e::observed_at
-                            .lt(time)
-                            .or(e::observed_at.eq(time).and(e::id.lt(id))),
-                    )
+                    " < ("
                 };
+                query = query.filter(
+                    sql::<Bool>("(llm_usage_events.observed_at, llm_usage_events.id)")
+                        .sql(operator)
+                        .bind::<Timestamptz, _>(time)
+                        .sql(", ")
+                        .bind::<SqlUuid, _>(id)
+                        .sql(")"),
+                );
             }
             let rows = query
                 .limit(i64::from(SCAN_SIZE.saturating_add(1)))

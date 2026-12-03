@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use super::{conversation::Conversation, streams::SessionStructure};
 use crate::error::AppError;
+use crate::search::matching::fold::lowercase_literal;
 
 mod tools;
 
@@ -55,7 +56,7 @@ impl FileAccessQuery {
                 "limit must be between 1 and 100".to_owned(),
             ));
         }
-        self.q = self.q.trim().to_lowercase();
+        self.q = lowercase_literal(self.q.trim());
         Ok(self)
     }
 }
@@ -134,8 +135,8 @@ impl FileAccessPage {
                 .offset
                 .filter(|_| filters.before_id == Some(observation.event_pk))
                 .unwrap_or(0);
-            let matches_session =
-                filters.q.is_empty() || observation.session_id.to_lowercase().contains(&filters.q);
+            let matches_session = filters.q.is_empty()
+                || lowercase_literal(&observation.session_id).contains(&filters.q);
             let mut requests = Vec::new();
             let mut full = false;
             for (index, request) in conversation
@@ -153,8 +154,8 @@ impl FileAccessPage {
                     .as_ref()
                     .is_some_and(|op| *op != request.operation)
                     || !(matches_session
-                        || request.path.to_lowercase().contains(&filters.q)
-                        || request.tool.to_lowercase().contains(&filters.q))
+                        || lowercase_literal(&request.path).contains(&filters.q)
+                        || lowercase_literal(&request.tool).contains(&filters.q))
                 {
                     continue;
                 }

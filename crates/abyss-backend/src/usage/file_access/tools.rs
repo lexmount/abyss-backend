@@ -13,41 +13,58 @@ pub(super) fn file_requests(agent: &str, platform: &str, entry: Entry) -> Vec<Fi
 
 /// Patch content lines carry a diff prefix. Only top-level file headers identify targets.
 fn patch_requests(input: &str) -> Option<Vec<FileRequest>> {
-    let mut lines = input.lines();
-    if lines.next() != Some("*** Begin Patch") || lines.next_back() != Some("*** End Patch") {
+    let mut lines = input.trim().lines();
+    if lines.next().map(str::trim) != Some("*** Begin Patch")
+        || lines.next_back().map(str::trim) != Some("*** End Patch")
+    {
         return None;
     }
-    let mut requests = Vec::new();
-    let mut may_move = false;
-    for line in lines {
-        let update = line.strip_prefix("*** Update File: ");
-        let target = update
-            .or_else(|| line.strip_prefix("*** Add File: "))
-            .or_else(|| line.strip_prefix("*** Delete File: "))
-            .or_else(|| {
-                may_move
-                    .then(|| line.strip_prefix("*** Move to: "))
-                    .flatten()
-            });
-        may_move = update.is_some();
-        if let Some(path) = target {
-            if !file_path(path) {
-                return None;
-            }
-            requests.push(FileRequest {
-                operation: Operation::Write,
-                path: path.to_owned(),
-                tool: "apply_patch".to_owned(),
-            });
-        } else if requests.is_empty()
-            || !(line.starts_with(['+', '-', ' '])
-                || line.starts_with("@@")
-                || line == "*** End of File")
-        {
+    let mut lines = lines.peekable();
+    if let Some(environment) = lines
+        .peek()
+        .and_then(|line| line.trim().strip_prefix("*** Environment ID:"))
+    {
+        if environment.trim().is_empty() {
             return None;
+        }
+        lines.next();
+    }
+    let mut requests = Vec::new();
+    while let Some(line) = lines.next() {
+        let header = line.trim();
+        if let Some(path) = header.strip_prefix("*** Add File: ") {
+            requests.push(patch_target(path)?);
+            while lines.next_if(|line| line.starts_with('+')).is_some() {}
+        } else if let Some(path) = header.strip_prefix("*** Delete File: ") {
+            requests.push(patch_target(path)?);
+        } else {
+            requests.push(patch_target(header.strip_prefix("*** Update File: ")?)?);
+            if let Some(moved) = lines.next_if(|line| line.starts_with("*** Move to: ")) {
+                requests.push(patch_target(
+                    moved.trim_end().strip_prefix("*** Move to: ")?,
+                )?);
+            }
+            // A blank line or a space-prefixed header inside a hunk is context.
+            while lines
+                .next_if(|line| {
+                    line.is_empty()
+                        || line.starts_with([' ', '+', '-'])
+                        || line.starts_with("@@")
+                        || line.trim_end() == "*** End of File"
+                })
+                .is_some()
+            {}
         }
     }
     Some(requests)
+}
+
+fn patch_target(path: &str) -> Option<FileRequest> {
+    file_path(path).then(|| FileRequest {
+        operation: Operation::Write,
+        path: path.to_owned(),
+        tool: "apply_patch".to_owned(),
+    })
 }
 
 fn file_request(agent: &str, platform: &str, entry: Entry) -> Option<FileRequest> {
@@ -75,22 +92,14 @@ fn file_request(agent: &str, platform: &str, entry: Entry) -> Option<FileRequest
                     })
                 }) =>
         {
-            let (operation, target) = shell_request(args.get("cmd")?.as_str()?)?;
-            // Only the explicit POSIX working directory can qualify a relative operand.
             let workdir = args
                 .get("workdir")
                 .and_then(Value::as_str)
                 .filter(|dir| dir.starts_with('/') && !dir.chars().any(char::is_control));
-            let path = match workdir {
-                Some(dir) if !target.starts_with('/') => {
-                    format!("{}/{target}", dir.trim_end_matches('/'))
-                }
-                _ => target,
-            };
-            (operation, path)
+            shell_request(args.get("cmd")?.as_str()?, workdir)?
         }
         ("claude-code" | "claude-cli", "Bash") if posix_platform(platform) => {
-            shell_request(args.get("command")?.as_str()?)?
+            shell_request(args.get("command")?.as_str()?, None)?
         }
         _ => return None,
     };
@@ -114,7 +123,7 @@ fn posix_platform(platform: &str) -> bool {
 
 /// Recognize only simple literal commands. Quoting may group spaces, while expansion,
 /// redirection, command composition and shell control characters are outside this grammar.
-fn shell_request(command: &str) -> Option<(Operation, String)> {
+fn shell_request(command: &str, workdir: Option<&str>) -> Option<(Operation, String)> {
     if !command
         .chars()
         .all(|c| c.is_alphanumeric() || " /._-'\"".contains(c))
@@ -128,7 +137,7 @@ fn shell_request(command: &str) -> Option<(Operation, String)> {
             .filter(|s| file_path(s) && !s.starts_with('-'))
             .cloned()
     };
-    match program.as_str() {
+    let (operation, target) = match program.as_str() {
         "cat" | "/bin/cat" | "/usr/bin/cat" if args.len() == 1 => {
             Some((Operation::Read, operand()?))
         }
@@ -151,7 +160,17 @@ fn shell_request(command: &str) -> Option<(Operation, String)> {
             Some((Operation::Execute, program.clone()))
         }
         _ => None,
-    }
+    }?;
+    // sh and bash may find a bare script name on PATH outside the supplied workdir.
+    let search_path = matches!(program.as_str(), "sh" | "bash" | "/bin/sh" | "/bin/bash")
+        && !target.contains('/');
+    let path = match workdir {
+        Some(dir) if !target.starts_with('/') && !search_path => {
+            format!("{}/{target}", dir.trim_end_matches('/'))
+        }
+        _ => target,
+    };
+    Some((operation, path))
 }
 
 #[cfg(test)]
@@ -186,12 +205,30 @@ mod tests {
     }
 
     #[test]
+    fn shell_script_search_preserves_ambiguous_bare_names() {
+        for shell in ["sh", "bash", "/bin/sh", "/bin/bash"] {
+            assert_eq!(
+                shell_request(&format!("{shell} job.sh"), Some("/project"))
+                    .unwrap()
+                    .1,
+                "job.sh"
+            );
+            assert_eq!(
+                shell_request(&format!("{shell} ./job.sh"), Some("/project"))
+                    .unwrap()
+                    .1,
+                "/project/./job.sh"
+            );
+        }
+    }
+
+    #[test]
     fn patch_headers_locate_writes_without_treating_file_content_as_targets() {
-        let patch = "*** Begin Patch\n*** Add File: src/one.rs\n+*** Add File: not-a-target\n*** Update File: old.txt\n*** Move to: next.txt\n@@\n-a\n+b\n*** End Patch";
+        let patch = "*** Begin Patch\n*** Environment ID: local\n*** Add File: src/one.rs   \n+*** Add File: not-a-target\n*** Update File: old.txt\n*** Move to: next  file.txt   \n@@\n-a\n\n *** Add File: context-only\n+b\n*** End Patch";
         let requests = patch_requests(patch).unwrap();
         assert_eq!(
             requests.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
-            ["src/one.rs", "old.txt", "next.txt"]
+            ["src/one.rs", "old.txt", "next  file.txt"]
         );
         assert!(patch_requests("*** Begin Patch\n*** Add File: unfinished").is_none());
     }
@@ -264,7 +301,7 @@ mod tests {
             "cat src/.",
             "./scripts/..",
         ] {
-            assert!(shell_request(cmd).is_none(), "{cmd}");
+            assert!(shell_request(cmd, None).is_none(), "{cmd}");
         }
     }
 }

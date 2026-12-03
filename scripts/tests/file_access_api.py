@@ -139,6 +139,18 @@ def run(base, token, prefix, other_token=None):
     assert not query({**combined, "q": "%_%"})
     if other_token:
         assert not query(combined, other_token)
+    edge = dict(archive[0], event_id=key + "-edge", session_id=key + "-edge", response_id=key + "-edge",
+                conversation={"completeness":"complete", "entries":[
+                    {"role":"tool_call", "name":"apply_patch",
+                     "text":"*** Begin Patch\n*** Environment ID: local\n*** Update File: ΟΣΑ  data.txt   \n@@\n-old\n\n *** Add File: context only\n+new\n*** Add File: archive/edge.rs\n+trial\n*** End Patch"},
+                    {"role":"tool_call", "name":"exec_command", "text":json.dumps({"cmd":"bash sample.sh","workdir":"/project"})},
+                    {"role":"tool_call", "name":"exec_command", "text":json.dumps({"cmd":"sh ./local.sh","workdir":"/project"})},
+                ]})
+    assert api("/events", body={"events": [edge]})[0] == 200
+    assert [p for _, p in query({"q": key + "-edge", "limit": 1})] == [
+        "ΟΣΑ  data.txt", "archive/edge.rs", "sample.sh", "/project/./local.sh"]
+    assert [p for _, p in query({"q": "ΟΣ"})] == ["ΟΣΑ  data.txt"]
+    print("File access HTTP checks passed: contextual Unicode, observed shell names, environment headers and empty patch context.")
     for invalid in ("limit=0", "limit=101", "offset=1", "operation=unknown", "from=2026-12-01T00:00:00Z&to=2026-11-01T00:00:00Z"):
         assert api("/file-accesses?" + invalid)[0] == 400
     print("File access HTTP checks passed: 72 matching files across tied multi-file responses, 97 sparse responses, combined filters, deep search and isolation.")
