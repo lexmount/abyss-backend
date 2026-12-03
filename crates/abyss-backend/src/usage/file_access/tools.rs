@@ -115,19 +115,16 @@ fn file_request(agent: &str, platform: &str, entry: Entry) -> Option<FileRequest
     })
 }
 
-/// Preserve the supplied spelling. A trailing separator or dot component names a directory.
-fn file_path(path: &str) -> bool {
-    !path.trim().is_empty()
-        && !path.chars().any(char::is_control)
-        && !matches!(path.rsplit(['/', '\\']).next(), Some("" | "." | ".."))
-}
-
-/// A drive designator or UNC share root has no file component on Windows,
-/// regardless of which operating system hosts the event service.
+/// Validate the last component using the observed platform's path syntax.
+/// Preserve the supplied spelling, including literal backslashes on POSIX.
 fn platform_file_path(path: &str, platform: &str) -> bool {
-    file_path(path)
-        && (!platform.eq_ignore_ascii_case("windows")
-            || Utf8WindowsPath::new(path).file_name().is_some())
+    if path.trim().is_empty() || path.chars().any(char::is_control) {
+        return false;
+    }
+    let windows = platform.eq_ignore_ascii_case("windows");
+    let last = path.rsplit(|c| c == '/' || (windows && c == '\\')).next();
+    !matches!(last, Some("" | "." | ".."))
+        && (!windows || Utf8WindowsPath::new(path).file_name().is_some())
 }
 
 fn posix_platform(platform: &str) -> bool {
@@ -145,38 +142,35 @@ fn shell_request(command: &str, workdir: Option<&str>) -> Option<(Operation, Str
     }
     let words = shlex::split(command)?;
     let (program, args) = words.split_first()?;
+    let name = program
+        .strip_prefix("/usr/bin/")
+        .or_else(|| program.strip_prefix("/bin/"))
+        .unwrap_or(program);
     let operand = || {
         args.first()
-            .filter(|s| file_path(s) && !s.starts_with('-'))
+            .filter(|s| platform_file_path(s, "posix") && !s.starts_with('-'))
             .cloned()
     };
-    let (operation, target) = match program.as_str() {
-        "cat" | "/bin/cat" | "/usr/bin/cat" => {
+    let (operation, target) = match name {
+        "cat" => {
             let target = operand()?;
             (args.len() == 1).then_some((Operation::Read, target))
         }
-        "sh" | "bash" | "python" | "python3" | "/bin/sh" | "/bin/bash" | "/usr/bin/python3" => {
-            Some((Operation::Execute, operand()?))
+        "sh" | "bash" | "python" | "python3" => Some((Operation::Execute, operand()?)),
+        "node" => {
+            let target = operand()?;
+            [".js", ".mjs", ".cjs"]
+                .iter()
+                .any(|ext| target.ends_with(ext))
+                .then_some((Operation::Execute, target))
         }
-        "node"
-            if args.first().is_some_and(|arg| {
-                [".js", ".mjs", ".cjs"].iter().any(|ext| arg.ends_with(ext))
-            }) =>
-        {
-            Some((Operation::Execute, operand()?))
-        }
-        _ if (program.starts_with("./")
-            || program.starts_with("../")
-            || program.starts_with('/'))
-            && file_path(program) =>
-        {
+        _ if program.contains('/') && platform_file_path(program, "posix") => {
             Some((Operation::Execute, program.clone()))
         }
         _ => None,
     }?;
     // sh and bash may find a bare script name on PATH outside the supplied workdir.
-    let search_path = matches!(program.as_str(), "sh" | "bash" | "/bin/sh" | "/bin/bash")
-        && !target.contains('/');
+    let search_path = matches!(name, "sh" | "bash") && !target.contains('/');
     let path = match workdir {
         Some(dir) if !target.starts_with('/') && !search_path => {
             format!("{}/{target}", dir.trim_end_matches('/'))
@@ -219,7 +213,14 @@ mod tests {
 
     #[test]
     fn shell_script_search_preserves_ambiguous_bare_names() {
-        for shell in ["sh", "bash", "/bin/sh", "/bin/bash"] {
+        for shell in [
+            "sh",
+            "bash",
+            "/bin/sh",
+            "/bin/bash",
+            "/usr/bin/sh",
+            "/usr/bin/bash",
+        ] {
             assert_eq!(
                 shell_request(&format!("{shell} job.sh"), Some("/project"))
                     .unwrap()
@@ -257,6 +258,10 @@ mod tests {
         }
         for file in ["C:notes.txt", r"\\nas\team\notes.txt"] {
             assert!(platform_file_path(file, "windows"), "{file}");
+        }
+        for path in [r"/tmp/name\", r"/tmp/name\.", r"/tmp/name\.."] {
+            assert!(platform_file_path(path, "linux"));
+            assert!(!platform_file_path(path, "windows"));
         }
     }
 
@@ -298,6 +303,20 @@ mod tests {
                 "execute",
                 "./script.sh",
             ),
+            (
+                "codex",
+                "exec_command",
+                json!({"cmd":"scripts/check.sh input.txt","workdir":"/project"}),
+                "execute",
+                "/project/scripts/check.sh",
+            ),
+            (
+                "claude-code",
+                "Bash",
+                json!({"command":"/usr/bin/node scripts/check.js"}),
+                "execute",
+                "scripts/check.js",
+            ),
         ] {
             assert_eq!(
                 extract(agent, tool, &args),
@@ -322,6 +341,8 @@ mod tests {
             "cat a\ncat b",
             "cat '",
             "python3 -",
+            "/usr/bin/bash -c true",
+            "/usr/bin/node --version",
             "python3 .",
             "python3 pkg/",
             "bash ../..",

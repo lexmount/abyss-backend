@@ -148,16 +148,24 @@ def run(base, token, prefix, other_token=None):
                     {"role":"tool_call", "name":"exec_command", "text":json.dumps({"cmd":"bash sample.sh","workdir":"/project"})},
                     {"role":"tool_call", "name":"exec_command", "text":json.dumps({"cmd":"sh ./local.sh","workdir":"/project"})},
                     {"role":"tool_call", "name":"exec_command", "text":json.dumps({"cmd":"./scripts/check.sh sample.txt","workdir":"/project"})},
+                    {"role":"tool_call", "name":"exec_command", "text":json.dumps({"cmd":"scripts/check.sh input.txt","workdir":"/project"})},
+                    {"role":"tool_call", "name":"exec_command", "text":json.dumps({"cmd":"/usr/bin/bash bare.sh","workdir":"/project"})},
+                    {"role":"tool_call", "name":"exec_command", "text":json.dumps({"cmd":"/usr/bin/node scripts/check.js","workdir":"/project"})},
                 ]})
     windows = dict(events[1], event_id=key+"-windows-paths", session_id=key+"-windows", response_id=key+"-windows-paths",
                    device={"host_name":"windows-path-check", "platform":"windows"},
                    conversation={"completeness":"complete","entries":[
                        {"role":"tool_call", "name":"Read", "text":json.dumps({"file_path": path})}
                        for path in ["C:", r"\\nas\team", "C:notes.txt", r"\\nas\team\notes.txt"]]})
-    assert api("/events", body={"events": [edge, windows]})[0] == 200
+    posix = dict(events[1], event_id=key+"-posix-paths", session_id=key+"-posix", response_id=key+"-posix-paths",
+                 conversation={"completeness":"complete","entries":[
+                     {"role":"tool_call", "name":"Read", "text":json.dumps({"file_path": "/tmp/name\\"})}]})
+    assert api("/events", body={"events": [edge, windows, posix]})[0] == 200
+    assert [p for _, p in query({"q": key+"-posix"})] == ["/tmp/name\\"]
     assert [p for _, p in query({"q": key+"-windows"})] == ["C:notes.txt", r"\\nas\team\notes.txt"]
     assert [p for _, p in query({"q": key + "-edge", "limit": 1})] == [
-        "ΟΣΑ  data.txt", "archive/edge.rs", "sample.sh", "/project/./local.sh", "/project/./scripts/check.sh"]
+        "ΟΣΑ  data.txt", "archive/edge.rs", "sample.sh", "/project/./local.sh", "/project/./scripts/check.sh",
+        "/project/scripts/check.sh", "bare.sh", "/project/scripts/check.js"]
     for term in ("ΟΣ", "οσ", "ος"):
         assert [path for session, path in query({"q": term}) if session == key + "-edge"] == ["ΟΣΑ  data.txt"]
     print("File access HTTP checks passed: contextual Unicode, observed shell names, environment headers and empty patch context.")
