@@ -11,6 +11,7 @@ use uuid::Uuid;
 use super::{conversation::Conversation, streams::SessionStructure};
 use crate::error::AppError;
 
+mod codex_exec;
 mod tools;
 
 /// Without an offset the event has been consumed. With one, resume at that request.

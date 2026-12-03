@@ -168,6 +168,24 @@ def run(base, token, prefix, other_token=None):
         "/project/scripts/check.sh", "bare.sh", "/project/scripts/check.js"]
     for term in ("ΟΣ", "οσ", "ος"):
         assert [path for session, path in query({"q": term}) if session == key + "-edge"] == ["ΟΣΑ  data.txt"]
+    # Wire format captured from Codex CLI 0.172.0 on macOS, with synthetic file content.
+    session = key + "-code-mode"
+    calls = [
+        'text(await tools.exec_command({cmd:"cat input.txt"}))',
+        r'text(await tools.apply_patch("*** Begin Patch\n*** Add File: output.txt\n+trial\n*** End Patch"))',
+        'text(await tools.exec_command({cmd:"python3 check.py"}))',
+        'if (false) text(await tools.exec_command({cmd:"cat unused.txt"}))',
+    ]
+    live = dict(archive[0], session_id=session, event_id=session, response_id=session,
+                agent={"name": "codex"}, device={"host_name": "trial", "platform": "macos"},
+                event_type="response", conversation={"completeness": "complete", "entries": [
+                    {"role":"tool_call","name":"exec","text":s} for s in calls]})
+    assert api("/events", body={"events":[live]})[0] == 200
+    for op,path in [("read","input.txt"),("write","output.txt"),("execute","check.py")]:
+        assert query({"q":session,"operation":op}) == [(session,path)]
+    if other_token:
+        assert not query({"q":session},other_token)
+    print("File access HTTP checks passed: real Codex code-mode read, patch and execute shapes; ignored conditional branch.",flush=True)
     print("File access HTTP checks passed: contextual Unicode, observed shell names, environment headers and empty patch context.")
     for invalid in ("limit=0", "limit=101", "offset=1", "operation=unknown", "from=2026-12-01T00:00:00Z&to=2026-11-01T00:00:00Z"):
         assert api("/file-accesses?" + invalid)[0] == 400

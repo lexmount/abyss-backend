@@ -6,6 +6,19 @@ use serde_json::Value;
 use typed_path::Utf8WindowsPath;
 
 pub(super) fn file_requests(agent: &str, platform: &str, entry: Entry) -> Vec<FileRequest> {
+    if agent == "codex" && entry.name.as_deref() == Some("exec") {
+        return match super::codex_exec::parse(&entry.text) {
+            Some(super::codex_exec::Call::Command(args)) => {
+                request_with_args(agent, platform, "exec_command".into(), &args)
+                    .into_iter()
+                    .collect()
+            }
+            Some(super::codex_exec::Call::Patch(patch)) => {
+                patch_requests(&patch, platform).unwrap_or_default()
+            }
+            None => Vec::new(),
+        };
+    }
     if agent == "codex" && entry.name.as_deref() == Some("apply_patch") {
         return patch_requests(&entry.text, platform).unwrap_or_default();
     }
@@ -75,6 +88,15 @@ fn patch_target(path: &str, platform: &str) -> Option<FileRequest> {
 fn file_request(agent: &str, platform: &str, entry: Entry) -> Option<FileRequest> {
     let tool = entry.name?;
     let args: Value = serde_json::from_str(&entry.text).ok()?;
+    request_with_args(agent, platform, tool, &args)
+}
+
+fn request_with_args(
+    agent: &str,
+    platform: &str,
+    tool: String,
+    args: &Value,
+) -> Option<FileRequest> {
     let path = |key: &str| {
         args.get(key)?
             .as_str()
@@ -184,6 +206,67 @@ fn shell_request(command: &str, workdir: Option<&str>) -> Option<(Operation, Str
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn codex_cli_code_mode_requires_an_entire_literal_call() {
+        let rows = |agent, source| {
+            let entry =
+                serde_json::from_value(json!({"role":"tool_call","name":"exec","text":source}))
+                    .unwrap();
+            serde_json::to_value(file_requests(agent, "macos", entry)).unwrap()
+        };
+        for (code, tool, op, path) in [
+            (
+                r#"text(await tools.exec_command({cmd:"cat input.txt"}))"#,
+                "exec_command",
+                "read",
+                "input.txt",
+            ),
+            (
+                r#"text(await tools.apply_patch("*** Begin Patch\n*** Add File: output.txt\n+example\n*** End Patch"))"#,
+                "apply_patch",
+                "write",
+                "output.txt",
+            ),
+            (
+                r#"text(await tools.exec_command({cmd:"python3 check.py"}))"#,
+                "exec_command",
+                "execute",
+                "check.py",
+            ),
+            (
+                "await tools.exec_command( { 'cmd': 'cat hello', workdir: '/tmp', max_output_tokens: 75, } );",
+                "exec_command",
+                "read",
+                "/tmp/hello",
+            ),
+            (
+                "text(await tools.apply_patch(`*** Begin Patch\n*** Delete File: old.txt\n*** End Patch`))",
+                "apply_patch",
+                "write",
+                "old.txt",
+            ),
+        ] {
+            assert_eq!(
+                rows("codex", code),
+                json!([{"tool":tool,"operation":op,"path":path}])
+            );
+            assert_eq!(rows("claude-code", code), json!([]));
+        }
+        for code in [
+            r#"if (false) text(await tools.exec_command({cmd:"cat hidden"}))"#,
+            r#"text("await tools.exec_command({cmd:'cat hidden'})")"#,
+            r#"text(awaittools.exec_command({cmd:"cat hidden"}))"#,
+            "text(await tools.exec_command({cmd:`cat ${name}`}))",
+            r#"text(await tools.exec_command({cmd:"cat hidden",...overrides}))"#,
+            r#"text(await tools.exec_command({cmd:"cat hidden",cmd:other}))"#,
+            r#"text(await tools.exec_command({cmd:"cat " + target}))"#,
+            r#"text(await tools.exec_command({cmd:"cat hidden"})); other()"#,
+            r#"text(await tools.exec_command({cmd:"cat a | cat"}))"#,
+        ] {
+            assert_eq!(rows("codex", code), json!([]), "{code}");
+        }
+    }
 
     fn extract(agent: &str, name: &str, args: &Value) -> Option<Value> {
         let entry =
