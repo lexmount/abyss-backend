@@ -61,7 +61,8 @@ use crate::{
         session_header::{HeaderEvent, SessionHeaderResponse, session_header as header_of},
         streams::{
             EventFacts, EventLocationResponse, Label, RequestFacts, ResponseFacts,
-            SessionStreamsResponse, SessionStructure, SessionTurnsResponse, StreamEvent,
+            SessionStreamsResponse, SessionStructure, SessionStructureResponse,
+            SessionTurnsResponse, StreamEvent,
         },
         summary_turns,
         time_zone::parse_time_zone,
@@ -567,25 +568,33 @@ type HeaderColumns = (
     i64,
 );
 
+/// The header, segments, and turns of an owner-scoped session.
+pub fn session_detail_structure(
+    connection: &mut PgConnection,
+    user_id: Uuid,
+    session_pk: Uuid,
+) -> Result<SessionStructureResponse, AppError> {
+    let structure = session_structure(connection, user_id, session_pk)?;
+    let header = load_session_header(connection, session_pk, &structure)?;
+    Ok(structure.into_page(header))
+}
+
 /// The header of an owner-scoped session.
 pub fn session_header(
     connection: &mut PgConnection,
     user_id: Uuid,
     session_pk: Uuid,
 ) -> Result<SessionHeaderResponse, AppError> {
-    let owned = agent_sessions::table
-        .filter(agent_sessions::user_id.eq(user_id))
-        .filter(agent_sessions::id.eq(session_pk))
-        .select(agent_sessions::id)
-        .first::<Uuid>(connection)
-        .optional()?;
-    if owned.is_none() {
-        return Err(AppError::not_found(format!(
-            "session not found: {session_pk}"
-        )));
-    }
-    // The owner is checked on the session row, so events are read by session
-    // alone, the same way as the SQLite header.
+    let structure = session_structure(connection, user_id, session_pk)?;
+    load_session_header(connection, session_pk, &structure)
+}
+
+/// Reads the header projection after the owning session has been checked.
+fn load_session_header(
+    connection: &mut PgConnection,
+    session_pk: Uuid,
+    structure: &SessionStructure,
+) -> Result<SessionHeaderResponse, AppError> {
     let events = llm_usage_events::table
         .filter(llm_usage_events::session_pk.eq(session_pk))
         .select((
@@ -611,9 +620,8 @@ pub fn session_header(
             "session not found: {session_pk}"
         )));
     }
-    let summary = session_structure(connection, user_id, session_pk)?.summary();
     let title = session_titles::title(connection, session_pk)?;
-    Ok(header_of(session_pk, events, &summary, title))
+    Ok(header_of(session_pk, events, &structure.summary(), title))
 }
 
 fn header_event(

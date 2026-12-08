@@ -34,6 +34,7 @@ use self::{
     segmentation::{Segment, Segmentation},
     turns::Turns,
 };
+use super::session_header::SessionHeaderResponse;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// Stored stream facts of one event, by its side of the exchange.
@@ -66,6 +67,15 @@ pub struct StreamEvent {
     /// Facts read at ingest; an event stored before they were read has the
     /// default facts of its side.
     pub facts: EventFacts,
+}
+
+#[derive(Debug, Serialize)]
+/// The session page's header and timeline structure from one read snapshot.
+pub struct SessionStructureResponse {
+    pub session_pk: Uuid,
+    pub header: SessionHeaderResponse,
+    pub segments: Vec<StreamSegment>,
+    pub turns: Vec<timeline::TurnNode>,
 }
 
 #[derive(Debug, Serialize)]
@@ -207,6 +217,18 @@ impl SessionStructure {
     /// The cached counts; no exchange traversal is needed.
     pub const fn summary(&self) -> StreamSummary {
         self.summary
+    }
+
+    /// Projects the session page without copying its segment metadata.
+    pub fn into_page(self, header: SessionHeaderResponse) -> SessionStructureResponse {
+        let session_pk = header.session_pk;
+        let turns = self.session_turns(session_pk).turns;
+        SessionStructureResponse {
+            session_pk,
+            header,
+            segments: self.segments,
+            turns,
+        }
     }
 
     /// Copies only the segment metadata returned by the stream endpoint.
