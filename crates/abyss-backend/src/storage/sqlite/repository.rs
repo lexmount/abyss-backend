@@ -442,7 +442,8 @@ pub(super) fn session_header(
     load_session_header(connection, session_pk, &structure)
 }
 
-/// Reads the header projection after the owning session has been checked.
+/// Reads the header after `session_structure` confirms ownership and at least
+/// one event in the same snapshot.
 fn load_session_header(
     connection: &mut SqliteConnection,
     session_pk: Uuid,
@@ -469,11 +470,6 @@ fn load_session_header(
         .into_iter()
         .map(header_event)
         .collect::<Result<Vec<_>, AppError>>()?;
-    if events.is_empty() {
-        return Err(AppError::not_found(format!(
-            "session not found: {session_pk}"
-        )));
-    }
     let title = session_titles::title(connection, session_pk)?;
     Ok(header_of(session_pk, events, &structure.summary(), title))
 }
