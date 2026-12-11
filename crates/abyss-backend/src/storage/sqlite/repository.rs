@@ -38,7 +38,6 @@ use crate::{
             EventLocationResponse, SessionStreamsResponse, SessionStructure,
             SessionStructureResponse, SessionTurnsResponse, StreamEvent,
         },
-        summary_turns,
         time_zone::parse_time_zone,
     },
 };
@@ -938,18 +937,10 @@ pub(super) fn usage_summary(
         .bind::<BigInt, _>(limit)
         .bind::<Text, _>(&day_offsets)
         .load::<SummaryAggregateRow>(connection)?;
-    let columns = rows
-        .iter()
-        .map(|row| row.session_events.as_str())
-        .collect::<Vec<_>>();
-    let turns = summary_turns(&columns, |session_pk| {
-        session_structure(connection, user_id, session_pk)
-    })?;
     let include_user = dimensions.enabled(SummaryDimension::User);
     let rows = rows
         .into_iter()
-        .zip(turns)
-        .map(|(row, turns)| row.into_summary_row(turns, include_user.then_some((user_id, &owner))))
+        .map(|row| row.into_summary_row(include_user.then_some((user_id, &owner))))
         .collect::<Result<Vec<_>, AppError>>()?;
     Ok(SummaryResponse {
         from: query.from,
@@ -988,12 +979,8 @@ fn day_offsets(
 ///
 /// Each event row holds the event's conversation, so reading event rows
 /// reads a page per event; the summary cover index carries every event column
-/// used here, `id` included. The owner is the single standalone user, so the
-/// user dimension is filled in afterwards.
-///
-/// Each group lists its sessions with their events in the group,
-/// `[[session_pk, [event_pk, ...]], ...]`; the turns those events fall in
-/// come from each session's structure.
+/// used here. The owner is the single standalone user, so the user dimension
+/// is filled in afterwards.
 ///
 /// Bind order: `?1`..`?6` day, device, Agent, provider, model, and event-type
 /// dimensions; `?7` owner; `?8`/`?9` observation bounds in microseconds, kept
@@ -1005,59 +992,42 @@ fn day_offsets(
 const SUMMARY_AGGREGATE_SQL: &str = "\
     WITH day_offsets(start_us, offset_us) AS MATERIALIZED ( \
         SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?21) \
-    ), \
-    by_session AS ( \
-        SELECT \
-            CASE WHEN ?1 THEN strftime( \
-                '%Y-%m-%d', \
-                (e.observed_at + ( \
-                    SELECT o.offset_us FROM day_offsets o WHERE o.start_us <= e.observed_at \
-                    ORDER BY o.start_us DESC LIMIT 1 \
-                )) / 1000000, \
-                'unixepoch' \
-            ) END AS day, \
-            CASE WHEN ?2 THEN d.host_name END AS host_name, \
-            CASE WHEN ?2 THEN d.platform END AS platform, \
-            CASE WHEN ?2 THEN d.os_version END AS os_version, \
-            CASE WHEN ?3 THEN e.agent_name END AS agent_name, \
-            CASE WHEN ?4 THEN e.llm_provider END AS llm_provider, \
-            CASE WHEN ?5 THEN e.llm_model END AS llm_model, \
-            CASE WHEN ?6 THEN e.event_type END AS event_type, \
-            e.session_pk AS session_pk, \
-            json_group_array(e.id) AS event_pks, \
-            COUNT(*) FILTER (WHERE e.event_type = 'request') AS requests, \
-            COUNT(*) FILTER (WHERE e.event_type = 'response') AS responses, \
-            COALESCE(SUM(e.input_tokens), 0) AS input_tokens, \
-            COALESCE(SUM(e.output_tokens), 0) AS output_tokens, \
-            COALESCE(SUM(e.cache_read_tokens), 0) AS cache_read_tokens, \
-            COALESCE(SUM(e.cache_write_tokens), 0) AS cache_write_tokens, \
-            COALESCE(SUM(e.reasoning_tokens), 0) AS reasoning_tokens, \
-            COALESCE(SUM(e.total_tokens), 0) AS total_tokens \
-        FROM llm_usage_events e \
-        LEFT JOIN devices d ON ?2 AND d.id = e.device_context_id \
-        WHERE e.user_id = ?7 \
-            AND e.observed_at >= ?8 \
-            AND e.observed_at < ?9 \
-            AND (?10 = 0 OR e.agent_name IN (SELECT value FROM json_each(?11))) \
-            AND (?12 = 0 OR e.session_id IN (SELECT value FROM json_each(?13))) \
-            AND (?14 = 0 OR e.llm_provider IN (SELECT value FROM json_each(?15))) \
-            AND (?16 = 0 OR e.llm_model IN (SELECT value FROM json_each(?17))) \
-            AND (?18 = 0 OR e.event_type = ?19) \
-        GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9 \
     ) \
     SELECT \
-        day, host_name, platform, os_version, agent_name, llm_provider, llm_model, event_type, \
-        COUNT(*) AS sessions, \
-        json_group_array(json_array(session_pk, json(event_pks))) AS session_events, \
-        COALESCE(SUM(requests), 0) AS requests, \
-        COALESCE(SUM(responses), 0) AS responses, \
-        COALESCE(SUM(input_tokens), 0) AS input_tokens, \
-        COALESCE(SUM(output_tokens), 0) AS output_tokens, \
-        COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens, \
-        COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens, \
-        COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens, \
-        COALESCE(SUM(total_tokens), 0) AS total_tokens \
-    FROM by_session g \
+        CASE WHEN ?1 THEN strftime( \
+            '%Y-%m-%d', \
+            (e.observed_at + ( \
+                SELECT o.offset_us FROM day_offsets o WHERE o.start_us <= e.observed_at \
+                ORDER BY o.start_us DESC LIMIT 1 \
+            )) / 1000000, \
+            'unixepoch' \
+        ) END AS day, \
+        CASE WHEN ?2 THEN d.host_name END AS host_name, \
+        CASE WHEN ?2 THEN d.platform END AS platform, \
+        CASE WHEN ?2 THEN d.os_version END AS os_version, \
+        CASE WHEN ?3 THEN e.agent_name END AS agent_name, \
+        CASE WHEN ?4 THEN e.llm_provider END AS llm_provider, \
+        CASE WHEN ?5 THEN e.llm_model END AS llm_model, \
+        CASE WHEN ?6 THEN e.event_type END AS event_type, \
+        COUNT(DISTINCT e.session_pk) AS sessions, \
+        COUNT(*) FILTER (WHERE e.event_type = 'request') AS requests, \
+        COUNT(*) FILTER (WHERE e.event_type = 'response') AS responses, \
+        COALESCE(SUM(e.input_tokens), 0) AS input_tokens, \
+        COALESCE(SUM(e.output_tokens), 0) AS output_tokens, \
+        COALESCE(SUM(e.cache_read_tokens), 0) AS cache_read_tokens, \
+        COALESCE(SUM(e.cache_write_tokens), 0) AS cache_write_tokens, \
+        COALESCE(SUM(e.reasoning_tokens), 0) AS reasoning_tokens, \
+        COALESCE(SUM(e.total_tokens), 0) AS total_tokens \
+    FROM llm_usage_events e \
+    LEFT JOIN devices d ON ?2 AND d.id = e.device_context_id \
+    WHERE e.user_id = ?7 \
+        AND e.observed_at >= ?8 \
+        AND e.observed_at < ?9 \
+        AND (?10 = 0 OR e.agent_name IN (SELECT value FROM json_each(?11))) \
+        AND (?12 = 0 OR e.session_id IN (SELECT value FROM json_each(?13))) \
+        AND (?14 = 0 OR e.llm_provider IN (SELECT value FROM json_each(?15))) \
+        AND (?16 = 0 OR e.llm_model IN (SELECT value FROM json_each(?17))) \
+        AND (?18 = 0 OR e.event_type = ?19) \
     GROUP BY 1, 2, 3, 4, 5, 6, 7, 8 \
     ORDER BY total_tokens DESC, agent_name ASC, day ASC \
     LIMIT ?20";
@@ -1082,8 +1052,6 @@ struct SummaryAggregateRow {
     event_type: Option<String>,
     #[diesel(sql_type = BigInt)]
     sessions: i64,
-    #[diesel(sql_type = Text)]
-    session_events: String,
     #[diesel(sql_type = BigInt)]
     requests: i64,
     #[diesel(sql_type = BigInt)]
@@ -1103,11 +1071,7 @@ struct SummaryAggregateRow {
 }
 
 impl SummaryAggregateRow {
-    fn into_summary_row(
-        self,
-        turns: usize,
-        user: Option<(Uuid, &OwnerRecord)>,
-    ) -> Result<SummaryRow, AppError> {
+    fn into_summary_row(self, user: Option<(Uuid, &OwnerRecord)>) -> Result<SummaryRow, AppError> {
         let count = |value: i64, name: &str| {
             usize::try_from(value)
                 .map_err(|error| AppError::internal(format!("invalid summary {name}: {error}")))
@@ -1125,7 +1089,6 @@ impl SummaryAggregateRow {
             llm_model: self.llm_model,
             event_type: self.event_type,
             sessions: count(self.sessions, "sessions")?,
-            turns,
             requests: self.requests,
             responses: self.responses,
             input_tokens: self.input_tokens,
@@ -2107,33 +2070,6 @@ mod tests {
             let location = event_location(&mut database, OWNER_ID, pk).expect("located");
             assert_eq!(location.location.turn, turn, "{event_id}");
         }
-
-        let rows = summary(&mut database, json!({"group_by": "agent"}));
-        let turns = rows
-            .as_array()
-            .expect("rows")
-            .iter()
-            .map(|row| {
-                (
-                    row["agent_name"].clone(),
-                    row["turns"].clone(),
-                    row["sessions"].clone(),
-                )
-            })
-            .collect::<Vec<_>>();
-        assert!(
-            turns.contains(&(json!("claude-code"), json!(2_i64), json!(1_i64))),
-            "{turns:?}"
-        );
-        assert!(
-            turns.contains(&(json!("codex"), json!(3_i64), json!(1_i64))),
-            "{turns:?}"
-        );
-        let all = summary(&mut database, json!({"group_by": "day"}));
-        assert_eq!(
-            (all[0]["turns"].clone(), all[0]["sessions"].clone()),
-            (json!(5_i64), json!(2_i64))
-        );
     }
 
     #[test]
@@ -2267,8 +2203,6 @@ mod tests {
                 } else {
                     json!({"input_tokens": 0_i64, "output_tokens": 5_i64, "cache_read_tokens": 0_i64, "cache_write_tokens": 0_i64, "reasoning_tokens": 0_i64, "total_tokens": 5_i64})
                 },
-                // A request asking in words after an answer opens a turn; a
-                // response opens none.
                 "conversation": id.ends_with("req").then(|| json!({
                     "entries": [
                         {"role": "assistant", "text": "earlier"},
@@ -2301,6 +2235,23 @@ mod tests {
     }
 
     #[test]
+    fn summary_counts_distinct_sessions_without_reading_stream_facts() {
+        let mut database = summary_seeded();
+        diesel::sql_query("DROP TABLE llm_usage_event_stream_facts")
+            .execute(&mut database)
+            .expect("remove stream facts from the isolated test database");
+
+        let rows = summary(&mut database, json!({"group_by": "provider"}));
+        assert_eq!(rows[0]["llm_provider"], "openai");
+        assert_eq!(rows[0]["sessions"], 1_i64);
+        assert_eq!(rows[0]["requests"], 2_i64);
+        assert_eq!(rows[0]["responses"], 1_i64);
+        assert_eq!(rows[1]["llm_provider"], "anthropic");
+        assert_eq!(rows[1]["sessions"], 2_i64);
+        assert!(rows[0].get("turns").is_none());
+    }
+
+    #[test]
     fn summary_reads_events_only_from_covering_indexes() {
         #[derive(diesel::QueryableByName)]
         struct PlanStep {
@@ -2317,14 +2268,13 @@ mod tests {
         .expect("summary should plan");
 
         // Each event row holds its conversation, so reading rows costs a page
-        // per event; `e` and the turn check's `de` are both events.
+        // per event; the summary reads events as `e`.
         let event_reads = plan
             .iter()
             .map(|step| step.detail.as_str())
             .filter(|detail| {
                 let mut words = detail.split_whitespace();
-                matches!(words.next(), Some("SEARCH" | "SCAN"))
-                    && matches!(words.next(), Some("e" | "de"))
+                matches!(words.next(), Some("SEARCH" | "SCAN")) && words.next() == Some("e")
             })
             .collect::<Vec<_>>();
         assert!(
@@ -2351,21 +2301,21 @@ mod tests {
             json!([
                 {
                     "agent_name": "codex", "llm_provider": "openai", "llm_model": "gpt-5",
-                    "sessions": 1_i64, "turns": 1_i64, "requests": 1_i64, "responses": 1_i64,
+                    "sessions": 1_i64, "requests": 1_i64, "responses": 1_i64,
                     "input_tokens": 10_i64, "output_tokens": 5_i64, "cache_read_tokens": 4_i64,
                     "cache_write_tokens": 0_i64, "reasoning_tokens": 0_i64, "total_tokens": 19_i64
                 },
                 {
                     "agent_name": "claude-desktop", "llm_provider": "anthropic",
                     "llm_model": "claude-x",
-                    "sessions": 1_i64, "turns": 1_i64, "requests": 1_i64, "responses": 0_i64,
+                    "sessions": 1_i64, "requests": 1_i64, "responses": 0_i64,
                     "input_tokens": 10_i64, "output_tokens": 0_i64, "cache_read_tokens": 4_i64,
                     "cache_write_tokens": 0_i64, "reasoning_tokens": 0_i64, "total_tokens": 14_i64
                 },
                 {
                     "agent_name": "claude-code", "llm_provider": "anthropic",
                     "llm_model": "claude-x",
-                    "sessions": 1_i64, "turns": 0_i64, "requests": 0_i64, "responses": 1_i64,
+                    "sessions": 1_i64, "requests": 0_i64, "responses": 1_i64,
                     "input_tokens": 0_i64, "output_tokens": 5_i64, "cache_read_tokens": 0_i64,
                     "cache_write_tokens": 0_i64, "reasoning_tokens": 0_i64, "total_tokens": 5_i64
                 }
@@ -2411,7 +2361,6 @@ mod tests {
             json!({"group_by": "event_type", "agent_name": ["codex"], "event_type": "request"}),
         );
         assert_eq!(codex_requests[0]["requests"], json!(2_i64));
-        assert_eq!(codex_requests[0]["turns"], json!(2_i64));
         assert_eq!(codex_requests.as_array().map(Vec::len), Some(1));
         // Agent names match exactly: no alias expansion and no case folding.
         for agent in ["claude", "Codex"] {

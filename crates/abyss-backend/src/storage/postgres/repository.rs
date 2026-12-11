@@ -64,7 +64,6 @@ use crate::{
             SessionStreamsResponse, SessionStructure, SessionStructureResponse,
             SessionTurnsResponse, StreamEvent,
         },
-        summary_turns,
         time_zone::parse_time_zone,
     },
 };
@@ -75,69 +74,49 @@ define_sql_function!(fn coalesce<ST: SingleValue>(value: Nullable<ST>, fallback:
 define_sql_function!(fn least<ST: SingleValue>(left: ST, right: ST) -> ST);
 define_sql_function!(fn greatest<ST: SingleValue>(left: ST, right: ST) -> ST);
 
-/// Usage totals grouped in SQL. Each group lists its sessions with their
-/// events in the group, `[[session_pk, [event_pk, ...]], ...]`; the turns
-/// those events fall in come from each session's structure.
+/// Usage totals grouped in SQL.
 const SUMMARY_AGGREGATE_SQL: &str = "\
-    WITH by_session AS ( \
-        SELECT \
-            CASE WHEN $1 THEN to_char(e.observed_at AT TIME ZONE $30, 'YYYY-MM-DD') END AS day, \
-            CASE WHEN $2 THEN e.user_id END AS user_id, \
-            CASE WHEN $2 THEN NULLIF(btrim(u.name), '') END AS user_name, \
-            CASE WHEN $2 THEN u.email END AS user_email, \
-            CASE WHEN $3 THEN d.host_name END AS host_name, \
-            CASE WHEN $3 THEN d.platform END AS platform, \
-            CASE WHEN $3 THEN d.os_version END AS os_version, \
-            CASE WHEN $4 THEN e.agent_name END AS agent_name, \
-            CASE WHEN $5 THEN e.llm_provider END AS llm_provider, \
-            CASE WHEN $6 THEN e.llm_model END AS llm_model, \
-            CASE WHEN $7 THEN e.event_type END AS event_type, \
-            e.session_pk AS session_pk, \
-            json_agg(e.id) AS event_pks, \
-            COUNT(*) FILTER (WHERE e.event_type = 'request')::bigint AS requests, \
-            COUNT(*) FILTER (WHERE e.event_type = 'response')::bigint AS responses, \
-            COALESCE(SUM(e.input_tokens), 0)::bigint AS input_tokens, \
-            COALESCE(SUM(e.output_tokens), 0)::bigint AS output_tokens, \
-            COALESCE(SUM(e.cache_read_tokens), 0)::bigint AS cache_read_tokens, \
-            COALESCE(SUM(e.cache_write_tokens), 0)::bigint AS cache_write_tokens, \
-            COALESCE(SUM(e.reasoning_tokens), 0)::bigint AS reasoning_tokens, \
-            COALESCE(SUM(e.total_tokens), 0)::bigint AS total_tokens \
-        FROM llm_usage_events e \
-        LEFT JOIN app_users u ON u.id = e.user_id \
-        LEFT JOIN devices d ON d.id = e.device_context_id \
-        WHERE e.user_id = $8 \
-            AND ($9 = false OR e.observed_at >= $10) \
-            AND ($11 = false OR e.observed_at < $12) \
-            AND ( \
-                $13 = false \
-                OR ($15 = true AND e.user_id = $14) \
-                OR ($15 = false AND ( \
-                    u.email ILIKE $16 ESCAPE '\\' \
-                    OR COALESCE(u.name, '') ILIKE $16 ESCAPE '\\' \
-                )) \
-            ) \
-            AND ($17 = false OR e.agent_name = ANY($18)) \
-            AND ($19 = false OR e.session_id = ANY($20)) \
-            AND ($21 = false OR e.session_pk = $22) \
-            AND ($23 = false OR e.llm_provider = ANY($24)) \
-            AND ($25 = false OR e.llm_model = ANY($26)) \
-            AND ($27 = false OR e.event_type = $28) \
-        GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 \
-    ) \
     SELECT \
-        day, user_id, user_name, user_email, host_name, platform, os_version, \
-        agent_name, llm_provider, llm_model, event_type, \
-        COUNT(*)::bigint AS sessions, \
-        json_agg(json_build_array(session_pk, event_pks))::text AS session_events, \
-        COALESCE(SUM(requests), 0)::bigint AS requests, \
-        COALESCE(SUM(responses), 0)::bigint AS responses, \
-        COALESCE(SUM(input_tokens), 0)::bigint AS input_tokens, \
-        COALESCE(SUM(output_tokens), 0)::bigint AS output_tokens, \
-        COALESCE(SUM(cache_read_tokens), 0)::bigint AS cache_read_tokens, \
-        COALESCE(SUM(cache_write_tokens), 0)::bigint AS cache_write_tokens, \
-        COALESCE(SUM(reasoning_tokens), 0)::bigint AS reasoning_tokens, \
-        COALESCE(SUM(total_tokens), 0)::bigint AS total_tokens \
-    FROM by_session g \
+        CASE WHEN $1 THEN to_char(e.observed_at AT TIME ZONE $30, 'YYYY-MM-DD') END AS day, \
+        CASE WHEN $2 THEN e.user_id END AS user_id, \
+        CASE WHEN $2 THEN NULLIF(btrim(u.name), '') END AS user_name, \
+        CASE WHEN $2 THEN u.email END AS user_email, \
+        CASE WHEN $3 THEN d.host_name END AS host_name, \
+        CASE WHEN $3 THEN d.platform END AS platform, \
+        CASE WHEN $3 THEN d.os_version END AS os_version, \
+        CASE WHEN $4 THEN e.agent_name END AS agent_name, \
+        CASE WHEN $5 THEN e.llm_provider END AS llm_provider, \
+        CASE WHEN $6 THEN e.llm_model END AS llm_model, \
+        CASE WHEN $7 THEN e.event_type END AS event_type, \
+        COUNT(DISTINCT e.session_pk)::bigint AS sessions, \
+        COUNT(*) FILTER (WHERE e.event_type = 'request')::bigint AS requests, \
+        COUNT(*) FILTER (WHERE e.event_type = 'response')::bigint AS responses, \
+        COALESCE(SUM(e.input_tokens), 0)::bigint AS input_tokens, \
+        COALESCE(SUM(e.output_tokens), 0)::bigint AS output_tokens, \
+        COALESCE(SUM(e.cache_read_tokens), 0)::bigint AS cache_read_tokens, \
+        COALESCE(SUM(e.cache_write_tokens), 0)::bigint AS cache_write_tokens, \
+        COALESCE(SUM(e.reasoning_tokens), 0)::bigint AS reasoning_tokens, \
+        COALESCE(SUM(e.total_tokens), 0)::bigint AS total_tokens \
+    FROM llm_usage_events e \
+    LEFT JOIN app_users u ON u.id = e.user_id \
+    LEFT JOIN devices d ON d.id = e.device_context_id \
+    WHERE e.user_id = $8 \
+        AND ($9 = false OR e.observed_at >= $10) \
+        AND ($11 = false OR e.observed_at < $12) \
+        AND ( \
+            $13 = false \
+            OR ($15 = true AND e.user_id = $14) \
+            OR ($15 = false AND ( \
+                u.email ILIKE $16 ESCAPE '\\' \
+                OR COALESCE(u.name, '') ILIKE $16 ESCAPE '\\' \
+            )) \
+        ) \
+        AND ($17 = false OR e.agent_name = ANY($18)) \
+        AND ($19 = false OR e.session_id = ANY($20)) \
+        AND ($21 = false OR e.session_pk = $22) \
+        AND ($23 = false OR e.llm_provider = ANY($24)) \
+        AND ($25 = false OR e.llm_model = ANY($26)) \
+        AND ($27 = false OR e.event_type = $28) \
     GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 \
     ORDER BY total_tokens DESC, agent_name ASC NULLS LAST, user_email ASC NULLS LAST, day ASC NULLS LAST \
     LIMIT $29";
@@ -293,21 +272,6 @@ pub fn usage_summary(
         &group_by,
         &zone,
     )?;
-    let columns = rows
-        .iter()
-        .map(|row| row.session_events.as_str())
-        .collect::<Vec<_>>();
-    let turns = summary_turns(&columns, |session_pk| {
-        session_structure(connection, user_id, session_pk)
-    })?;
-    let rows = rows
-        .into_iter()
-        .zip(turns)
-        .map(|(row, turns)| SummaryRow {
-            turns,
-            ..row.into()
-        })
-        .collect();
 
     Ok(SummaryResponse {
         from: query.from,
@@ -323,7 +287,7 @@ fn load_filtered_summary_rows(
     filters: &EventFilters<'_>,
     group_by: &[String],
     zone: &TimeZone,
-) -> Result<Vec<SummaryAggregateRow>, AppError> {
+) -> Result<Vec<SummaryRow>, AppError> {
     let dimensions = SummaryDimensions::from_group_by(group_by);
     let sql_filters = SummarySqlFilters::from_event_filters(filters)?;
     let user_id = sql_filters.user_id;
@@ -383,6 +347,7 @@ fn load_filtered_summary_rows(
         .bind::<BigInt, _>(filters.limit)
         .bind::<Text, _>(zone.iana_name().unwrap_or("UTC"))
         .load::<SummaryAggregateRow>(connection)
+        .map(|rows| rows.into_iter().map(SummaryRow::from).collect())
         .map_err(AppError::from)
 }
 
@@ -1442,8 +1407,6 @@ struct SummaryAggregateRow {
     event_type: Option<String>,
     #[diesel(sql_type = BigInt)]
     sessions: i64,
-    #[diesel(sql_type = Text)]
-    session_events: String,
     #[diesel(sql_type = BigInt)]
     requests: i64,
     #[diesel(sql_type = BigInt)]
@@ -1477,8 +1440,6 @@ impl From<SummaryAggregateRow> for SummaryRow {
             llm_model: row.llm_model,
             event_type: row.event_type,
             sessions: non_negative_count(row.sessions),
-            // The caller fills in the turns from the sessions' structures.
-            turns: 0,
             requests: row.requests,
             responses: row.responses,
             input_tokens: row.input_tokens,
