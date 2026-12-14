@@ -37,7 +37,10 @@ use crate::{
         segments::{SegmentResponse, ValidatedSegmentQuery},
         session_header::SessionHeaderResponse,
         session_list::{SessionListResponse, ValidatedSessionListQuery},
-        streams::{EventLocationResponse, SessionStreamsResponse, SessionTurnsResponse},
+        streams::{
+            EventLocationResponse, SessionStreamsResponse, SessionStructureResponse,
+            SessionTurnsResponse,
+        },
     },
 };
 
@@ -241,6 +244,25 @@ impl StorageBackend for PostgresEsBackend {
         Box::pin(async move {
             self.run_db(move |connection| comparison::compare(connection, &query, user_id))
                 .await
+        })
+    }
+
+    fn session_structure(
+        &self,
+        user_id: Uuid,
+        session_pk: Uuid,
+    ) -> BoxedFuture<'_, Result<SessionStructureResponse, AppError>> {
+        Box::pin(async move {
+            self.run_db(move |connection| {
+                connection
+                    .build_transaction()
+                    .read_only()
+                    .repeatable_read()
+                    .run(|connection| {
+                        repository::session_detail_structure(connection, user_id, session_pk)
+                    })
+            })
+            .await
         })
     }
 

@@ -33,7 +33,10 @@ use crate::{
         segments::{SegmentResponse, ValidatedSegmentQuery},
         session_header::SessionHeaderResponse,
         session_list::{SessionListResponse, ValidatedSessionListQuery},
-        streams::{EventLocationResponse, SessionStreamsResponse, SessionTurnsResponse},
+        streams::{
+            EventLocationResponse, SessionStreamsResponse, SessionStructureResponse,
+            SessionTurnsResponse,
+        },
     },
 };
 
@@ -111,6 +114,13 @@ pub trait StorageBackend: Send + Sync {
         user_id: Uuid,
         query: ComparisonQuery,
     ) -> BoxedFuture<'_, Result<ComparisonResponse, AppError>>;
+
+    /// Reads the header, segments, and turns of an owner-scoped session in one snapshot.
+    fn session_structure(
+        &self,
+        user_id: Uuid,
+        session_pk: Uuid,
+    ) -> BoxedFuture<'_, Result<SessionStructureResponse, AppError>>;
 
     /// The header of an owner-scoped session; not found when the owner has
     /// no event in it.
