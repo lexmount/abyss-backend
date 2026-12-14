@@ -36,7 +36,10 @@ use crate::{
         segments::{SegmentQuery, SegmentResponse},
         session_header::SessionHeaderResponse,
         session_list::{SessionListQuery, SessionListResponse},
-        streams::{EventLocationResponse, SessionStreamsResponse, SessionTurnsResponse},
+        streams::{
+            EventLocationResponse, SessionStreamsResponse, SessionStructureResponse,
+            SessionTurnsResponse,
+        },
     },
 };
 
@@ -88,6 +91,11 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/agent-usage/comparison", post(usage_comparison))
         .route("/v1/agent-usage/search", get(session_search))
         .route("/v1/agent-usage/sessions", get(list_sessions))
+        .route(
+            "/v1/agent-usage/sessions/{session_pk}/structure",
+            get(session_structure),
+        )
+        // TODO: Remove /header, /streams, and /turns after abyss-query migrates to /structure.
         .route(
             "/v1/agent-usage/sessions/{session_pk}/header",
             get(session_header),
@@ -238,6 +246,18 @@ async fn list_sessions(
     let user_id = state.identity.authenticate(&headers)?;
     let query = query.validate()?;
     Ok(Json(state.storage.list_sessions(user_id, query).await?))
+}
+
+/// Header, segments, and turns of one session in a single read snapshot.
+async fn session_structure(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(session_pk): Path<Uuid>,
+) -> Result<Json<SessionStructureResponse>, AppError> {
+    let user_id = state.identity.authenticate(&headers)?;
+    Ok(Json(
+        state.storage.session_structure(user_id, session_pk).await?,
+    ))
 }
 
 /// Segments of one session, without content.
@@ -426,3 +446,6 @@ struct ServiceStatus {
     service: &'static str,
     status: &'static str,
 }
+
+#[cfg(all(test, feature = "sqlite-fts"))]
+mod tests;

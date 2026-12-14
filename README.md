@@ -110,6 +110,7 @@ curl \
 | `GET` | `/v1/agent-usage/attachments/{id}` | Download stored image content. |
 | `GET` | `/v1/agent-usage/summary` | Aggregate event and token usage. |
 | `GET` | `/v1/agent-usage/sessions` | List sessions with their titles, counts, and token totals. |
+| `GET` | `/v1/agent-usage/sessions/{session_pk}/structure` | Read the header, derived segments, and turns in one snapshot. |
 | `GET` | `/v1/agent-usage/sessions/{session_pk}/header` | Session title, counts, and token totals. |
 | `GET` | `/v1/agent-usage/sessions/{session_pk}/streams` | Read the session’s derived segments. |
 | `GET` | `/v1/agent-usage/sessions/{session_pk}/turns` | One node per turn: its executors' main-line and side segments. |

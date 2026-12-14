@@ -673,6 +673,28 @@ def run_sub_agent_contract(base_url: str, token: str, run_id: str) -> None:
     )
     require_status(header, 200, "sub-agent session header")
     require(header.json()["turn_count"] == 1, f"the header counts one turn: {header.json()}")
+    structure_path = f"/v1/agent-usage/sessions/{session_pk}/structure"
+    structure = request(base_url, "GET", structure_path, token=token)
+    require_status(structure, 200, "sub-agent session structure")
+    require(
+        structure.json()
+        == {
+            "session_pk": session_pk,
+            "header": header.json(),
+            "segments": streams.json()["segments"],
+            "turns": turn_view.json()["turns"],
+        },
+        "session structure must match the three separate projections",
+    )
+    require_status(
+        request(base_url, "GET", structure_path), 401, "session structure needs the bearer token"
+    )
+    missing_path = "/v1/agent-usage/sessions/00000000-0000-0000-0000-000000000000/structure"
+    require_status(
+        request(base_url, "GET", missing_path, token=token),
+        404,
+        "session structure needs an existing session",
+    )
     listed = request(
         base_url,
         "GET",
