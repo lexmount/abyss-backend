@@ -59,7 +59,7 @@ pub(super) fn session_search(
     // fragments on the same snapshot.
     connection.transaction(|connection| {
         let mut matching = Vec::new();
-        for text in candidates(&owner, &pattern, None)
+        for text in owner_candidates(&pattern, &owner)
             .load_iter::<TextRow, DefaultLoadingMode>(connection)?
         {
             let text = text?;
@@ -119,7 +119,7 @@ pub(super) fn search_in_session(
             )));
         }
         let mut ranges = HashMap::new();
-        for candidate in candidates(&owner, &pattern, Some(&session))
+        for candidate in session_candidates(&pattern, &session)
             .load_iter::<TextRow, DefaultLoadingMode>(connection)?
         {
             let candidate = candidate?;
@@ -129,7 +129,7 @@ pub(super) fn search_in_session(
             }
         }
         let matching = ranges.keys().copied().collect::<Vec<_>>();
-        let mut hits = hits_in_session(connection, &owner, &session, &matching)?;
+        let mut hits = hits_in_session(connection, &session, &matching)?;
         if !hits.is_empty() {
             let structure = session_structure(connection, user_id, session_pk)?;
             for hit in &mut hits {
@@ -165,51 +165,59 @@ struct TextRow {
     text: String,
 }
 
-/// Every text of the owner `?`.
-const OWNER_TEXTS_SQL: &str =
-    "SELECT t.id AS id, t.text AS text FROM search_texts AS t WHERE t.user_id = ?";
+/// The texts a condition selects.
+const TEXTS_SQL: &str = "SELECT t.id AS id, t.text AS text FROM search_texts AS t WHERE ";
 
-/// The texts matching the trigram expression `?1` of the owner `?2`.
+/// The texts matching the trigram expression `?` that a condition selects.
 const TRIGRAM_TEXTS_SQL: &str = "\
     SELECT t.id AS id, t.text AS text \
     FROM search_texts_trigram AS f \
     CROSS JOIN search_texts AS t ON t.id = f.rowid \
-    WHERE search_texts_trigram MATCH ? AND t.user_id = ?";
+    WHERE search_texts_trigram MATCH ? AND ";
 
-/// The owner's texts that may hold the query: for three characters or
-/// more, those whose folded form has every trigram of the folded query,
-/// else all of them. With a session key, only texts its events refer to.
-fn candidates(
-    owner: &str,
-    pattern: &Pattern,
-    session_pk: Option<&str>,
-) -> BoxedSqlQuery<'static, Sqlite, SqlQuery> {
-    // The trigram index, when it applies, drives the lookup; the owner
-    // filter narrows little, since most texts belong to one owner.
-    let (mut sql, mut binds) = pattern.trigram_expression().map_or_else(
-        || {
-            (
-                String::from(OWNER_TEXTS_SQL),
-                vec![Bind::Text(owner.to_owned())],
-            )
-        },
-        |expression| {
-            (
-                String::from(TRIGRAM_TEXTS_SQL),
-                vec![Bind::Text(expression), Bind::Text(owner.to_owned())],
-            )
-        },
-    );
-    if let Some(session_pk) = session_pk {
-        sql.push_str(
-            " AND t.id IN (SELECT r.text_id FROM llm_usage_events AS e \
-             CROSS JOIN search_refs AS r ON r.event_pk = e.id \
-             WHERE e.user_id = ? AND e.session_pk = ?)",
-        );
-        binds.push(Bind::Text(owner.to_owned()));
-        binds.push(Bind::Text(session_pk.to_owned()));
+/// The ids of the texts the events of the session `?` refer to. The caller
+/// has checked the session's owner, so events are read by session alone and
+/// use the session index.
+const SESSION_TEXT_IDS: &str = "\
+    SELECT r.text_id FROM llm_usage_events AS e \
+    CROSS JOIN search_refs AS r ON r.event_pk = e.id \
+    WHERE e.session_pk = ?";
+
+/// The owner's texts that may hold the query: for three characters or more,
+/// those whose folded form has every trigram of the folded query, else all
+/// of them.
+fn owner_candidates(pattern: &Pattern, owner: &str) -> BoxedSqlQuery<'static, Sqlite, SqlQuery> {
+    let owner = Bind::Text(owner.to_owned());
+    match pattern.trigram_expression() {
+        None => bound_query(format!("{TEXTS_SQL}t.user_id = ?"), vec![owner]),
+        Some(expression) => bound_query(
+            format!("{TRIGRAM_TEXTS_SQL}t.user_id = ?"),
+            vec![Bind::Text(expression), owner],
+        ),
     }
-    bound_query(sql, binds)
+}
+
+/// The texts of the session's events that may hold the query, as for the
+/// owner's. The trigram index covers every session's texts, so its ids are
+/// intersected with the session's before any text is read.
+fn session_candidates(
+    pattern: &Pattern,
+    session: &str,
+) -> BoxedSqlQuery<'static, Sqlite, SqlQuery> {
+    let session = Bind::Text(session.to_owned());
+    match pattern.trigram_expression() {
+        None => bound_query(
+            format!("{TEXTS_SQL}t.id IN ({SESSION_TEXT_IDS})"),
+            vec![session],
+        ),
+        Some(expression) => bound_query(
+            format!(
+                "{TEXTS_SQL}t.id IN (SELECT rowid FROM search_texts_trigram \
+                 WHERE search_texts_trigram MATCH ? INTERSECT {SESSION_TEXT_IDS})"
+            ),
+            vec![Bind::Text(expression), session],
+        ),
+    }
 }
 
 #[derive(QueryableByName)]
@@ -334,7 +342,6 @@ struct SessionHitRow {
 /// afterwards.
 fn hits_in_session(
     connection: &mut SqliteConnection,
-    owner: &str,
     session_pk: &str,
     text_ids: &[i64],
 ) -> Result<Vec<InSessionHit>, AppError> {
@@ -349,18 +356,17 @@ fn hits_in_session(
     sql_query(
         "WITH events AS MATERIALIZED ( \
              SELECT id, observed_at, event_type FROM llm_usage_events \
-             WHERE user_id = ?1 AND session_pk = ?2 \
+             WHERE session_pk = ?1 \
          ) \
          SELECT r.event_pk AS event_pk, e.event_type AS event_type, f.new_from AS new_from, \
              r.entry_index AS entry_index, r.field AS field, r.text_id AS text_id \
          FROM events AS e \
          CROSS JOIN search_refs AS r ON r.event_pk = e.id \
          LEFT JOIN llm_usage_event_stream_facts AS f ON f.event_pk = e.id \
-         WHERE +r.text_id IN (SELECT value FROM json_each(?3)) \
+         WHERE +r.text_id IN (SELECT value FROM json_each(?2)) \
          ORDER BY e.observed_at, e.id, r.entry_index, r.field <> 'name' \
-         LIMIT ?4",
+         LIMIT ?3",
     )
-    .bind::<Text, _>(owner)
     .bind::<Text, _>(session_pk)
     .bind::<Text, _>(json_ids(text_ids)?)
     .bind::<BigInt, _>(limit)
