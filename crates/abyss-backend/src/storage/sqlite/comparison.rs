@@ -1,7 +1,6 @@
 //! Typed comparison aggregation and authorized filter options; no event content is loaded.
 
 use super::repository::timestamp_to_micros;
-use crate::storage::comparison_buckets::WithBuckets;
 use crate::{
     error::AppError,
     storage::sqlite::schema::{devices, llm_usage_events},
@@ -16,34 +15,8 @@ use diesel::{
     prelude::*,
     sql_types::{BigInt, Bool, Nullable, Text},
 };
+use std::collections::BTreeSet;
 use uuid::Uuid;
-
-// A query-local CTE, not a persistent table or migration.
-diesel::table! {
-    comparison_buckets (bucket) {
-        bucket -> BigInt,
-        start_at -> BigInt,
-        end_at -> BigInt,
-    }
-}
-diesel::allow_tables_to_appear_in_same_query!(comparison_buckets, llm_usage_events);
-diesel::allow_tables_to_appear_in_same_query!(comparison_buckets, devices);
-diesel::allow_columns_to_appear_in_same_group_by_clause!(
-    comparison_buckets::bucket,
-    llm_usage_events::agent_name
-);
-diesel::allow_columns_to_appear_in_same_group_by_clause!(
-    comparison_buckets::bucket,
-    llm_usage_events::llm_model
-);
-diesel::allow_columns_to_appear_in_same_group_by_clause!(
-    comparison_buckets::bucket,
-    llm_usage_events::llm_provider
-);
-diesel::allow_columns_to_appear_in_same_group_by_clause!(
-    comparison_buckets::bucket,
-    devices::platform
-);
 
 // SQLite SUM over integer tokens returns an integer, unlike PostgreSQL numeric.
 define_sql_function! {
@@ -58,7 +31,6 @@ pub(super) fn compare(
     query: &ComparisonQuery,
     user_id: Uuid,
 ) -> Result<ComparisonResponse, AppError> {
-    use comparison_buckets as b;
     use llm_usage_events as e;
 
     query.validate()?;
@@ -68,50 +40,34 @@ pub(super) fn compare(
         .first()
         .zip(query.buckets.last())
         .ok_or_else(|| AppError::validation("missing time range".to_owned()))?;
-    let buckets = query
-        .buckets
-        .iter()
-        .map(|bucket| {
-            (
-                bucket.start_millis(),
-                timestamp_to_micros(bucket.start),
-                timestamp_to_micros(bucket.end),
-            )
-        })
-        .collect();
-    let source = b::table
-        .inner_join(
-            e::table.on(e::observed_at
-                .ge(b::start_at)
-                .and(e::observed_at.lt(b::end_at))),
-        )
-        .inner_join(devices::table.on(devices::id.eq(e::device_context_id)))
-        .filter(e::user_id.eq(&user_id))
-        .filter(comparison_filters(
-            query,
-            timestamp_to_micros(first.start),
-            timestamp_to_micros(last.end),
-        ));
 
-    // Each enum arm keeps the selected and grouped column statically identical.
-    // Only the WHERE expression is boxed; grouping and result types stay static.
+    // One indexed range read per bucket. Joining a bucket list instead lets SQLite put
+    // the events outside and test every event against every bucket.
     macro_rules! aggregate_by {
         ($dimension:expr) => {
-            aggregate_by!($dimension, (b::bucket, $dimension))
+            aggregate_by!($dimension, $dimension)
         };
         ($dimension:expr, $grouping:expr) => {{
-            let dimension = $dimension;
-            let statement = source
-                .group_by($grouping)
-                .select((
-                    b::bucket,
-                    dimension,
-                    coalesce(sum_tokens(e::total_tokens), 0_i64),
-                    count(e::id).aggregate_filter(e::event_type.eq("request")),
-                ))
-                .order((b::bucket, dimension));
-            WithBuckets::<_, _, BigInt>::new(statement, buckets)
-                .load::<ComparisonRow>(connection)?
+            let mut rows = Vec::new();
+            for bucket in &query.buckets {
+                rows.extend(
+                    e::table
+                        .inner_join(devices::table)
+                        .filter(e::observed_at.ge(timestamp_to_micros(bucket.start)))
+                        .filter(e::observed_at.lt(timestamp_to_micros(bucket.end)))
+                        .filter(comparison_filters(query, &user_id))
+                        .group_by($grouping)
+                        .select((
+                            bucket.start_millis().into_sql::<BigInt>(),
+                            $dimension,
+                            coalesce(sum_tokens(e::total_tokens), 0_i64),
+                            count(e::id).aggregate_filter(e::event_type.eq("request")),
+                        ))
+                        .order($grouping)
+                        .load::<ComparisonRow>(connection)?,
+                );
+            }
+            rows
         }};
     }
     let rows = match query.group_by {
@@ -119,7 +75,8 @@ pub(super) fn compare(
         Some(ComparisonDimension::Model) => aggregate_by!(e::llm_model),
         Some(ComparisonDimension::Provider) => aggregate_by!(e::llm_provider),
         Some(ComparisonDimension::Platform) => aggregate_by!(devices::platform),
-        None => aggregate_by!("all".into_sql::<Text>(), b::bucket),
+        // Grouping by the filtered user yields one total, and no row for an empty bucket.
+        None => aggregate_by!("all".into_sql::<Text>(), e::user_id),
     };
 
     // Facets retain the authorized time window before optional chart filters.
@@ -128,39 +85,46 @@ pub(super) fn compare(
         .filter(e::user_id.eq(&user_id))
         .filter(e::observed_at.ge(timestamp_to_micros(first.start)))
         .filter(e::observed_at.lt(timestamp_to_micros(last.end)));
-    let mut options = source
-        .select(("agent".into_sql::<Text>(), e::agent_name))
-        .union(source.select(("model".into_sql::<Text>(), e::llm_model)))
-        .union(source.select(("provider".into_sql::<Text>(), e::llm_provider)))
-        .union(source.select(("platform".into_sql::<Text>(), devices::platform)))
-        .load::<ComparisonOption>(connection)?;
-    options.sort_by(|left, right| {
-        (&left.dimension, &left.value).cmp(&(&right.dimension, &right.value))
-    });
+    let used = source
+        .select((
+            e::agent_name,
+            e::llm_model,
+            e::llm_provider,
+            devices::platform,
+        ))
+        .distinct()
+        .load::<(String, String, String, String)>(connection)?;
+    let options = used
+        .into_iter()
+        .flat_map(|(agent, model, provider, platform)| {
+            [
+                ("agent", agent),
+                ("model", model),
+                ("provider", provider),
+                ("platform", platform),
+            ]
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|(dimension, value)| ComparisonOption {
+            dimension: dimension.to_owned(),
+            value,
+        })
+        .collect();
     Ok(ComparisonResponse { rows, options })
 }
 
-// The joined source lets optional predicates remain typed without boxing GROUP BY.
-type ComparisonSource = diesel::dsl::InnerJoinQuerySource<
-    diesel::dsl::InnerJoinQuerySource<
-        comparison_buckets::table,
-        llm_usage_events::table,
-        diesel::dsl::And<
-            diesel::dsl::GtEq<llm_usage_events::observed_at, comparison_buckets::start_at>,
-            diesel::dsl::Lt<llm_usage_events::observed_at, comparison_buckets::end_at>,
-        >,
-    >,
-    devices::table,
-    diesel::dsl::Eq<devices::id, llm_usage_events::device_context_id>,
+type ComparisonPredicate<'a> = Box<
+    dyn BoxableExpression<
+            diesel::dsl::InnerJoinQuerySource<llm_usage_events::table, devices::table>,
+            Sqlite,
+            SqlType = Bool,
+        > + 'a,
 >;
 
-type ComparisonPredicate<'a> =
-    Box<dyn BoxableExpression<ComparisonSource, Sqlite, SqlType = Bool> + 'a>;
-
-fn comparison_filters(query: &ComparisonQuery, from: i64, to: i64) -> ComparisonPredicate<'_> {
+fn comparison_filters<'a>(query: &'a ComparisonQuery, user_id: &'a str) -> ComparisonPredicate<'a> {
     use llm_usage_events as e;
-    let mut predicate: ComparisonPredicate<'_> =
-        Box::new(e::observed_at.ge(from).and(e::observed_at.lt(to)));
+    let mut predicate: ComparisonPredicate<'a> = Box::new(e::user_id.eq(user_id));
     if !query.filters.agent.is_empty() {
         predicate = Box::new(predicate.and(e::agent_name.eq_any(&query.filters.agent)));
     }

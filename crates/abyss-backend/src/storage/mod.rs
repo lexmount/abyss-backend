@@ -5,6 +5,7 @@
 //! connection pools, SQL dialects, search projection, and worker lifecycle out
 //! of the API layer.
 
+#[cfg(feature = "postgres-es")]
 mod comparison_buckets;
 mod event_locations;
 #[cfg(feature = "postgres-es")]
