@@ -30,10 +30,8 @@ use crate::{
             validate_batch, validate_event_type,
         },
         preview::{ConversationPreview, Window, preview},
-        segments::{
-            SegmentResponse, TokenCounts, ValidatedSegmentQuery, run_event_pks, segment_response,
-        },
-        session_header::{HeaderEvent, SessionHeaderResponse, session_header as header_of},
+        segments::{SegmentResponse, ValidatedSegmentQuery, run_event_pks, segment_response},
+        session_header::{HeaderSession, SessionHeaderResponse, session_header as header_of},
         streams::{
             EventLocationResponse, SessionStreamsResponse, SessionStructure,
             SessionStructureResponse, SessionTurnsResponse, StreamEvent,
@@ -54,7 +52,7 @@ use super::{
         devices, llm_usage_event_attachments, llm_usage_event_stream_facts, llm_usage_events,
     },
     search::index_event,
-    session_titles,
+    session_titles, session_usage,
 };
 
 pub(super) fn ingest_events(
@@ -175,6 +173,7 @@ fn ingest_one_event(
         return Ok(false);
     }
 
+    session_usage::add(connection, session_pk, event)?;
     insert_stream_facts(connection, event_pk, event)?;
     insert_attachments(connection, user_id, event_pk, attachments, now)?;
     index_event(
@@ -404,22 +403,6 @@ pub(super) fn event_location(
         .ok_or_else(|| AppError::not_found(format!("event not found: {event_pk}")))
 }
 
-/// Columns of one session event the header reads.
-type HeaderColumns = (
-    String,
-    String,
-    Option<String>,
-    String,
-    String,
-    i64,
-    i64,
-    i64,
-    i64,
-    i64,
-    i64,
-    i64,
-);
-
 /// The header, segments, and turns of an owner-scoped session.
 pub(super) fn session_detail_structure(
     connection: &mut SqliteConnection,
@@ -448,63 +431,30 @@ fn load_session_header(
     session_pk: Uuid,
     structure: &SessionStructure,
 ) -> Result<SessionHeaderResponse, AppError> {
-    // Filtering by session alone keeps SQLite on the session index.
-    let events = llm_usage_events::table
-        .filter(llm_usage_events::session_pk.eq(session_pk.to_string()))
+    let (session_id, agent_name, started_at, ended_at) = agent_sessions::table
+        .find(session_pk.to_string())
         .select((
-            llm_usage_events::session_id,
-            llm_usage_events::agent_name,
-            llm_usage_events::agent_version,
-            llm_usage_events::llm_provider,
-            llm_usage_events::llm_model,
-            llm_usage_events::observed_at,
-            llm_usage_events::input_tokens,
-            llm_usage_events::output_tokens,
-            llm_usage_events::cache_read_tokens,
-            llm_usage_events::cache_write_tokens,
-            llm_usage_events::reasoning_tokens,
-            llm_usage_events::total_tokens,
+            agent_sessions::session_id,
+            agent_sessions::agent_name,
+            agent_sessions::started_at,
+            agent_sessions::ended_at,
         ))
-        .load::<HeaderColumns>(connection)?
-        .into_iter()
-        .map(header_event)
-        .collect::<Result<Vec<_>, AppError>>()?;
+        .first::<(String, String, i64, Option<i64>)>(connection)?;
+    let session = HeaderSession {
+        session_id,
+        agent_name,
+        start: timestamp_from_micros(started_at)?,
+        end: timestamp_from_micros(ended_at.unwrap_or(started_at))?,
+    };
+    let usage = session_usage::of_session(connection, session_pk)?;
     let title = session_titles::title(connection, session_pk)?;
-    Ok(header_of(session_pk, events, &structure.summary(), title))
-}
-
-fn header_event(
-    (
-        session_id,
-        agent_name,
-        agent_version,
-        provider,
-        model,
-        observed_at,
-        input,
-        output,
-        cache_read,
-        cache_write,
-        reasoning,
-        total,
-    ): HeaderColumns,
-) -> Result<HeaderEvent, AppError> {
-    Ok(HeaderEvent {
-        session_id,
-        agent_name,
-        agent_version,
-        provider,
-        model,
-        observed_at: timestamp_from_micros(observed_at)?,
-        tokens: TokenCounts {
-            input,
-            output,
-            cache_read,
-            cache_write,
-            reasoning,
-            total,
-        },
-    })
+    Ok(header_of(
+        session_pk,
+        session,
+        usage,
+        &structure.summary(),
+        title,
+    ))
 }
 
 /// The exchanges of the segment holding exchange `head`, from it to the

@@ -13,6 +13,7 @@ mod schema;
 mod search;
 mod session_list;
 mod session_titles;
+mod session_usage;
 
 use diesel::{Connection, QueryDsl, RunQueryDsl, SqliteConnection, dsl::count_star};
 use uuid::Uuid;

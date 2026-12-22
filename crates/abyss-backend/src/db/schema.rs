@@ -175,6 +175,24 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    use diesel::sql_types::{BigInt, Text, Uuid};
+
+    session_usage (session_pk, llm_provider, llm_model, agent_version) {
+        session_pk -> Uuid,
+        llm_provider -> Text,
+        llm_model -> Text,
+        agent_version -> Text,
+        event_count -> BigInt,
+        input_tokens -> BigInt,
+        output_tokens -> BigInt,
+        cache_read_tokens -> BigInt,
+        cache_write_tokens -> BigInt,
+        reasoning_tokens -> BigInt,
+        total_tokens -> BigInt,
+    }
+}
+
 diesel::joinable!(agent_sessions -> app_users (user_id));
 diesel::joinable!(agent_sessions -> devices (device_context_id));
 diesel::joinable!(devices -> app_users (user_id));
@@ -190,6 +208,7 @@ diesel::joinable!(agent_diagnostic_captures -> agent_sessions (session_pk));
 diesel::joinable!(agent_diagnostic_captures -> app_users (user_id));
 diesel::joinable!(agent_diagnostic_captures -> devices (device_context_id));
 diesel::joinable!(session_titles -> agent_sessions (session_pk));
+diesel::joinable!(session_usage -> agent_sessions (session_pk));
 
 diesel::allow_tables_to_appear_in_same_query!(
     agent_diagnostic_capture_events,
@@ -202,4 +221,5 @@ diesel::allow_tables_to_appear_in_same_query!(
     llm_usage_event_stream_facts,
     search_outbox,
     session_titles,
+    session_usage,
 );
