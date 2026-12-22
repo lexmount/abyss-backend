@@ -522,7 +522,7 @@ pub(super) fn session_segment(
             "exchange not found in session {session_pk}: {head}"
         ))
     })?;
-    let events = usage_events(connection, user_id, &run_event_pks(&run))?;
+    let events = usage_events(connection, &run_event_pks(&run))?;
     Ok(segment_response(session_pk, run, events, &query.window))
 }
 
@@ -536,16 +536,15 @@ pub(super) fn event_conversation(
     usage_event(connection, user_id, event_pk).map(|event| preview(event, window))
 }
 
-/// Owner-scoped events by primary key, with their device labels and
-/// attachments.
+/// Events by primary key, with their device labels and attachments. The
+/// caller took the keys from a session whose owner it has checked, so events
+/// are read by key alone and use the primary key.
 fn usage_events(
     connection: &mut SqliteConnection,
-    user_id: Uuid,
     pks: &[Uuid],
 ) -> Result<HashMap<Uuid, UsageEventResponse>, AppError> {
     let events = llm_usage_events::table
         .filter(llm_usage_events::id.eq_any(pks.iter().map(Uuid::to_string)))
-        .filter(llm_usage_events::user_id.eq(user_id.to_string()))
         .select(EventRow::as_select())
         .load::<EventRow>(connection)?
         .into_iter()
@@ -2103,6 +2102,10 @@ mod tests {
             json!({"role": "user", "text": "fix", "text_length": 11_usize})
         );
         assert!(session_segment(&mut database, OWNER_ID, session_pk, "zz", &query).is_err());
+        assert!(
+            session_segment(&mut database, Uuid::from_u128(2), session_pk, "r1", &query).is_err(),
+            "another owner cannot read the segment"
+        );
 
         let window = Window::parse(&PreviewQuery {
             entries: Some("-1".to_owned()),
