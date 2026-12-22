@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use diesel::Queryable;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -70,7 +71,7 @@ pub struct SegmentExchangeResponse {
     pub response: Option<ConversationPreview>,
 }
 
-#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Default, PartialEq, Eq, Queryable, Serialize)]
 /// Token counts of one event as stored, or a sum of them.
 pub struct TokenCounts {
     pub input: i64,

@@ -455,6 +455,15 @@ def run(base_url: str, token: str, run_id: str, in_session: bool) -> None:
     )
 
     session_pk = raw_events[0]["session_pk"]
+    header = request(
+        base_url, "GET", f"/v1/agent-usage/sessions/{session_pk}/header", token=token
+    )
+    require_status(header, 200, "session header")
+    require(
+        (header.json()["event_count"], header.json()["tokens"]["total"])
+        == (2, sum(item["token_usage"]["total_tokens"] for item in raw_events)),
+        f"the header counts repeated events once: {header.json()}",
+    )
     session_events = sorted(
         raw_events,
         key=lambda item: (item["observed_at"], item["event_type"], item["id"]),

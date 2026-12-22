@@ -84,6 +84,7 @@ expected = {
     "agent_diagnostic_captures",
     "agent_diagnostic_capture_events",
     "session_titles",
+    "session_usage",
     "llm_usage_event_stream_facts",
     "search_texts",
     "search_texts_trigram",
