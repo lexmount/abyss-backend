@@ -751,22 +751,33 @@ fn load_filtered_events(
     filters: &EventFilters<'_>,
     include_content: bool,
 ) -> Result<Vec<EventRecord>, AppError> {
-    let mut query = llm_usage_events::table
-        .filter(llm_usage_events::user_id.eq(filters.user_id.to_string()))
-        .into_boxed::<diesel::sqlite::Sqlite>();
+    let mut query = llm_usage_events::table.into_boxed::<diesel::sqlite::Sqlite>();
+    let agent_names = exact_values_filter(filters.agent_names);
+    let session_ids = exact_values_filter(filters.session_ids);
+    if session_ids.is_empty() {
+        query = query.filter(llm_usage_events::user_id.eq(filters.user_id.to_string()));
+        if !agent_names.is_empty() {
+            query = query.filter(llm_usage_events::agent_name.eq_any(agent_names));
+        }
+    } else {
+        // Only session keys are indexed on events, so the owner's sessions
+        // find the events. A session has one agent, so that filter goes with
+        // them; on the events it would draw SQLite to the agent's index.
+        let mut sessions = agent_sessions::table
+            .filter(agent_sessions::user_id.eq(filters.user_id.to_string()))
+            .filter(agent_sessions::session_id.eq_any(session_ids))
+            .select(agent_sessions::id)
+            .into_boxed::<diesel::sqlite::Sqlite>();
+        if !agent_names.is_empty() {
+            sessions = sessions.filter(agent_sessions::agent_name.eq_any(agent_names));
+        }
+        query = query.filter(llm_usage_events::session_pk.eq_any(sessions));
+    }
     if let Some(from) = filters.from {
         query = query.filter(llm_usage_events::observed_at.ge(timestamp_to_micros(from)));
     }
     if let Some(to) = filters.to {
         query = query.filter(llm_usage_events::observed_at.lt(timestamp_to_micros(to)));
-    }
-    let agent_names = exact_values_filter(filters.agent_names);
-    if !agent_names.is_empty() {
-        query = query.filter(llm_usage_events::agent_name.eq_any(agent_names));
-    }
-    let session_ids = exact_values_filter(filters.session_ids);
-    if !session_ids.is_empty() {
-        query = query.filter(llm_usage_events::session_id.eq_any(session_ids));
     }
     if let Some(session_pk) = filters.session_pk {
         query = query.filter(llm_usage_events::session_pk.eq(session_pk.to_string()));
@@ -782,14 +793,21 @@ fn load_filtered_events(
     if let Some(event_type) = filters.event_type.and_then(non_empty) {
         query = query.filter(llm_usage_events::event_type.eq(validate_event_type(event_type)?));
     }
-    let query = query
-        .order_by((
-            llm_usage_events::observed_at.desc(),
-            llm_usage_events::event_type.asc(),
-            llm_usage_events::id.desc(),
-        ))
+    // An index alone finds the page's ids, so only the events on the page are
+    // read: an event row holds its conversation, and each costs a disk read.
+    let newest_first = (
+        llm_usage_events::observed_at.desc(),
+        llm_usage_events::event_type.asc(),
+        llm_usage_events::id.desc(),
+    );
+    let page = query
+        .order_by(newest_first)
         .limit(filters.limit)
-        .offset(filters.offset);
+        .offset(filters.offset)
+        .select(llm_usage_events::id);
+    let query = llm_usage_events::table
+        .filter(llm_usage_events::id.eq_any(page))
+        .order_by(newest_first);
     let rows = if include_content {
         query
             .select(EventRow::as_select())
