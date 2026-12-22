@@ -213,8 +213,11 @@ impl StorageBackend for SqliteFtsBackend {
         query: ComparisonQuery,
     ) -> BoxedFuture<'_, Result<ComparisonResponse, AppError>> {
         Box::pin(async move {
-            self.run_db(move |connection| comparison::compare(connection, &query, user_id))
-                .await
+            self.run_db(move |connection| {
+                connection
+                    .transaction(|connection| comparison::compare(connection, &query, user_id))
+            })
+            .await
         })
     }
 
