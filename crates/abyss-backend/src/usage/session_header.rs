@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use diesel::Queryable;
 use jiff::Timestamp;
 use serde::Serialize;
 use uuid::Uuid;
@@ -11,14 +12,24 @@ use super::{
     streams::{EntryLabel, StreamSummary},
 };
 
-/// The columns of one session event the header reads.
-pub struct HeaderEvent {
+/// The session's own columns the header reads.
+pub struct HeaderSession {
     pub session_id: String,
     pub agent_name: String,
-    pub agent_version: Option<String>,
+    /// Earliest event time.
+    pub start: Timestamp,
+    /// Latest event time.
+    pub end: Timestamp,
+}
+
+/// The events of one session that share an agent version, provider, and model.
+#[derive(Debug, Queryable)]
+pub struct SessionUsage {
+    /// Empty when the events reported none.
+    pub agent_version: String,
     pub provider: String,
     pub model: String,
-    pub observed_at: Timestamp,
+    pub event_count: i64,
     pub tokens: TokenCounts,
 }
 
@@ -48,7 +59,7 @@ pub struct SessionHeaderResponse {
     pub models: Vec<String>,
 }
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Serialize)]
 pub struct HeaderAgent {
     pub name: String,
     pub version: Option<String>,
@@ -57,37 +68,37 @@ pub struct HeaderAgent {
 /// The header of a session with at least one event.
 pub fn session_header(
     session_pk: Uuid,
-    events: Vec<HeaderEvent>,
+    session: HeaderSession,
+    usage: Vec<SessionUsage>,
     summary: &StreamSummary,
     title: Option<EntryLabel>,
 ) -> SessionHeaderResponse {
-    let start = events.iter().map(|event| event.observed_at).min();
-    let end = events.iter().map(|event| event.observed_at).max();
-    let event_count = events.len();
-    let session_id = events
-        .first()
-        .map_or_else(Default::default, |event| event.session_id.clone());
-    let mut agents = BTreeSet::new();
+    let mut event_count = 0_i64;
+    let mut versions = BTreeSet::new();
     let mut providers = BTreeSet::new();
     let mut models = BTreeSet::new();
     let mut tokens = TokenCounts::default();
-    for event in events {
-        tokens.add(&event.tokens);
-        agents.insert(HeaderAgent {
-            name: event.agent_name,
-            version: event.agent_version,
-        });
-        providers.insert(event.provider);
-        models.insert(event.model);
+    for row in usage {
+        event_count = event_count.saturating_add(row.event_count);
+        tokens.add(&row.tokens);
+        versions.insert(Some(row.agent_version).filter(|version| !version.is_empty()));
+        providers.insert(row.provider);
+        models.insert(row.model);
     }
     SessionHeaderResponse {
         session_pk,
-        session_id,
+        session_id: session.session_id,
         title,
-        agents: agents.into_iter().collect(),
-        start: start.unwrap_or_default(),
-        end: end.unwrap_or_default(),
-        event_count,
+        agents: versions
+            .into_iter()
+            .map(|version| HeaderAgent {
+                name: session.agent_name.clone(),
+                version,
+            })
+            .collect(),
+        start: session.start,
+        end: session.end,
+        event_count: usize::try_from(event_count).unwrap_or_default(),
         exchange_count: summary.exchanges,
         turn_count: summary.turns,
         segment_count: summary.segments,

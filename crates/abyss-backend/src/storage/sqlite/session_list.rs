@@ -19,7 +19,8 @@ use super::{
     repository::{session_structure, timestamp_to_micros},
 };
 
-/// Per-session activity with the filters that apply before paging.
+/// Per-session activity with the filters that apply before paging, read from
+/// the session rows and `session_usage` without touching an event.
 ///
 /// Bind order: `?1` owner, `?2`/`?3` agent filter flag and JSON name list,
 /// `?4`/`?5` lower activity bound, `?6`/`?7` upper start bound, `?8`/`?9`
@@ -36,10 +37,10 @@ const ACTIVITY_CTE: &str = "\
             d.platform AS platform, \
             s.started_at AS started_at, \
             s.ended_at AS ended_at, \
-            COALESCE(MAX(e.observed_at), s.started_at) AS last_activity_at, \
-            COUNT(e.session_pk) AS events, \
-            COALESCE(SUM(e.total_tokens), 0) AS total_tokens, \
-            title_event.id AS title_event_pk, \
+            COALESCE(s.ended_at, s.started_at) AS last_activity_at, \
+            COALESCE(SUM(u.event_count), 0) AS events, \
+            COALESCE(SUM(u.total_tokens), 0) AS total_tokens, \
+            st.title_event_pk AS title_event_pk, \
             title_facts.label_index AS title_index, \
             title_facts.label_text AS title_text, \
             title_facts.label_length AS title_length, \
@@ -47,18 +48,16 @@ const ACTIVITY_CTE: &str = "\
         FROM agent_sessions s \
         JOIN devices d ON d.id = s.device_context_id \
         LEFT JOIN session_titles st ON st.session_pk = s.id AND st.user_id = s.user_id \
-        LEFT JOIN llm_usage_events title_event ON title_event.id = st.title_event_pk \
-            AND title_event.session_pk = s.id AND title_event.event_type = 'request' \
-        LEFT JOIN llm_usage_event_stream_facts title_facts ON title_facts.event_pk = title_event.id \
-        LEFT JOIN llm_usage_events e ON e.session_pk = s.id \
+        LEFT JOIN llm_usage_event_stream_facts title_facts ON title_facts.event_pk = st.title_event_pk \
+        LEFT JOIN session_usage u ON u.session_pk = s.id \
         WHERE s.user_id = ?1 \
             AND (?2 = 0 OR s.agent_name IN (SELECT value FROM json_each(?3))) \
             AND (?8 = 0 OR EXISTS ( \
-                SELECT 1 FROM llm_usage_events p \
+                SELECT 1 FROM session_usage p \
                 WHERE p.session_pk = s.id \
                     AND p.llm_provider IN (SELECT value FROM json_each(?9)))) \
             AND (?10 = 0 OR EXISTS ( \
-                SELECT 1 FROM llm_usage_events m \
+                SELECT 1 FROM session_usage m \
                 WHERE m.session_pk = s.id \
                     AND m.llm_model IN (SELECT value FROM json_each(?11)))) \
         GROUP BY s.id \

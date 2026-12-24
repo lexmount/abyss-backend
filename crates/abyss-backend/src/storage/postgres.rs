@@ -7,6 +7,7 @@ mod repository;
 mod search;
 mod session_list;
 mod session_titles;
+mod session_usage;
 mod stream_facts;
 
 use std::time::Duration;
