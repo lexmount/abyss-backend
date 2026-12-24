@@ -2,6 +2,8 @@
 //! the same transactions.
 
 mod annotations;
+#[cfg(test)]
+mod attachment_tests;
 mod comparison;
 mod connection;
 mod day_offsets;
