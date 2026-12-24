@@ -347,6 +347,8 @@ def run(base_url: str, token: str, run_id: str, in_session: bool) -> None:
     require(summary["user_id"] == OWNER_ID, "summary must belong to the owner")
     require(summary["agent_name"] == "codex", "summary must report the Agent name as received")
     require(summary["llm_provider"] == "openai", "summary must report the provider as received")
+    require("turns" not in summary, "usage summary must omit turn counts")
+    require(summary["sessions"] == 1, "a request and response in one session must count once")
     require(summary["requests"] == 1 and summary["responses"] == 1, "summary event counts are incorrect")
     require(summary["total_tokens"] == 36, "summary token total is incorrect")
 

@@ -119,12 +119,10 @@ curl \
 | `GET` | `/v1/agent-usage/search` | Search sessions through Elasticsearch or SQLite. |
 | `GET` | `/v1/agent-usage/sessions/{session_pk}/search` | Every hit of a query in one session (SQLite). |
 
-A turn is one user input and all the work it causes; the backend reads only
-the `turn_id` an event declares. Turn counts (session list, summary `turns`,
-header `turn_count`) are, per session, the number of distinct `turn_id` values
-when the session declares any, else the number of requests whose persisted
-`starts_turn` fact is true; a summary row applies the same rule to the events
-of its group.
+A turn is one user input and all the work it causes. The session list
+(`turns`) and header (`turn_count`) use the same turn assignments as the
+session timeline. The usage summary counts distinct sessions within each
+group and omits turn counts.
 
 Every `/v1/agent-usage/*` endpoint requires the bearer token. Health and
 readiness endpoints are unauthenticated for orchestrator probes.

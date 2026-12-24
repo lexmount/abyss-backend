@@ -215,13 +215,7 @@ impl StorageBackend for PostgresEsBackend {
     ) -> BoxedFuture<'_, Result<SummaryResponse, AppError>> {
         Box::pin(async move {
             self.run_db(move |connection| {
-                connection
-                    .build_transaction()
-                    .read_only()
-                    .repeatable_read()
-                    .run(|connection| {
-                        repository::usage_summary(connection, &query, user_id, summary_limit)
-                    })
+                repository::usage_summary(connection, &query, user_id, summary_limit)
             })
             .await
         })
