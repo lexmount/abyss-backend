@@ -13,6 +13,7 @@ mod schema;
 mod search;
 mod session_list;
 mod session_titles;
+mod session_usage;
 
 use diesel::{Connection, QueryDsl, RunQueryDsl, SqliteConnection, dsl::count_star};
 use uuid::Uuid;
@@ -213,8 +214,11 @@ impl StorageBackend for SqliteFtsBackend {
         query: ComparisonQuery,
     ) -> BoxedFuture<'_, Result<ComparisonResponse, AppError>> {
         Box::pin(async move {
-            self.run_db(move |connection| comparison::compare(connection, &query, user_id))
-                .await
+            self.run_db(move |connection| {
+                connection
+                    .transaction(|connection| comparison::compare(connection, &query, user_id))
+            })
+            .await
         })
     }
 

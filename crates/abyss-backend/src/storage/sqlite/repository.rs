@@ -30,10 +30,8 @@ use crate::{
             validate_batch, validate_event_type,
         },
         preview::{ConversationPreview, Window, preview},
-        segments::{
-            SegmentResponse, TokenCounts, ValidatedSegmentQuery, run_event_pks, segment_response,
-        },
-        session_header::{HeaderEvent, SessionHeaderResponse, session_header as header_of},
+        segments::{SegmentResponse, ValidatedSegmentQuery, run_event_pks, segment_response},
+        session_header::{HeaderSession, SessionHeaderResponse, session_header as header_of},
         streams::{
             EventLocationResponse, SessionStreamsResponse, SessionStructure,
             SessionStructureResponse, SessionTurnsResponse, StreamEvent,
@@ -54,7 +52,7 @@ use super::{
         devices, llm_usage_event_attachments, llm_usage_event_stream_facts, llm_usage_events,
     },
     search::index_event,
-    session_titles,
+    session_titles, session_usage,
 };
 
 pub(super) fn ingest_events(
@@ -175,6 +173,7 @@ fn ingest_one_event(
         return Ok(false);
     }
 
+    session_usage::add(connection, session_pk, event)?;
     insert_stream_facts(connection, event_pk, event)?;
     insert_attachments(connection, user_id, event_pk, attachments, now)?;
     index_event(
@@ -404,22 +403,6 @@ pub(super) fn event_location(
         .ok_or_else(|| AppError::not_found(format!("event not found: {event_pk}")))
 }
 
-/// Columns of one session event the header reads.
-type HeaderColumns = (
-    String,
-    String,
-    Option<String>,
-    String,
-    String,
-    i64,
-    i64,
-    i64,
-    i64,
-    i64,
-    i64,
-    i64,
-);
-
 /// The header, segments, and turns of an owner-scoped session.
 pub(super) fn session_detail_structure(
     connection: &mut SqliteConnection,
@@ -448,63 +431,30 @@ fn load_session_header(
     session_pk: Uuid,
     structure: &SessionStructure,
 ) -> Result<SessionHeaderResponse, AppError> {
-    // Filtering by session alone keeps SQLite on the session index.
-    let events = llm_usage_events::table
-        .filter(llm_usage_events::session_pk.eq(session_pk.to_string()))
+    let (session_id, agent_name, started_at, ended_at) = agent_sessions::table
+        .find(session_pk.to_string())
         .select((
-            llm_usage_events::session_id,
-            llm_usage_events::agent_name,
-            llm_usage_events::agent_version,
-            llm_usage_events::llm_provider,
-            llm_usage_events::llm_model,
-            llm_usage_events::observed_at,
-            llm_usage_events::input_tokens,
-            llm_usage_events::output_tokens,
-            llm_usage_events::cache_read_tokens,
-            llm_usage_events::cache_write_tokens,
-            llm_usage_events::reasoning_tokens,
-            llm_usage_events::total_tokens,
+            agent_sessions::session_id,
+            agent_sessions::agent_name,
+            agent_sessions::started_at,
+            agent_sessions::ended_at,
         ))
-        .load::<HeaderColumns>(connection)?
-        .into_iter()
-        .map(header_event)
-        .collect::<Result<Vec<_>, AppError>>()?;
+        .first::<(String, String, i64, Option<i64>)>(connection)?;
+    let session = HeaderSession {
+        session_id,
+        agent_name,
+        start: timestamp_from_micros(started_at)?,
+        end: timestamp_from_micros(ended_at.unwrap_or(started_at))?,
+    };
+    let usage = session_usage::of_session(connection, session_pk)?;
     let title = session_titles::title(connection, session_pk)?;
-    Ok(header_of(session_pk, events, &structure.summary(), title))
-}
-
-fn header_event(
-    (
-        session_id,
-        agent_name,
-        agent_version,
-        provider,
-        model,
-        observed_at,
-        input,
-        output,
-        cache_read,
-        cache_write,
-        reasoning,
-        total,
-    ): HeaderColumns,
-) -> Result<HeaderEvent, AppError> {
-    Ok(HeaderEvent {
-        session_id,
-        agent_name,
-        agent_version,
-        provider,
-        model,
-        observed_at: timestamp_from_micros(observed_at)?,
-        tokens: TokenCounts {
-            input,
-            output,
-            cache_read,
-            cache_write,
-            reasoning,
-            total,
-        },
-    })
+    Ok(header_of(
+        session_pk,
+        session,
+        usage,
+        &structure.summary(),
+        title,
+    ))
 }
 
 /// The exchanges of the segment holding exchange `head`, from it to the
@@ -522,7 +472,7 @@ pub(super) fn session_segment(
             "exchange not found in session {session_pk}: {head}"
         ))
     })?;
-    let events = usage_events(connection, user_id, &run_event_pks(&run))?;
+    let events = usage_events(connection, &run_event_pks(&run))?;
     Ok(segment_response(session_pk, run, events, &query.window))
 }
 
@@ -536,16 +486,15 @@ pub(super) fn event_conversation(
     usage_event(connection, user_id, event_pk).map(|event| preview(event, window))
 }
 
-/// Owner-scoped events by primary key, with their device labels and
-/// attachments.
+/// Events by primary key, with their device labels and attachments. The
+/// caller took the keys from a session whose owner it has checked, so events
+/// are read by key alone and use the primary key.
 fn usage_events(
     connection: &mut SqliteConnection,
-    user_id: Uuid,
     pks: &[Uuid],
 ) -> Result<HashMap<Uuid, UsageEventResponse>, AppError> {
     let events = llm_usage_events::table
         .filter(llm_usage_events::id.eq_any(pks.iter().map(Uuid::to_string)))
-        .filter(llm_usage_events::user_id.eq(user_id.to_string()))
         .select(EventRow::as_select())
         .load::<EventRow>(connection)?
         .into_iter()
@@ -752,22 +701,33 @@ fn load_filtered_events(
     filters: &EventFilters<'_>,
     include_content: bool,
 ) -> Result<Vec<EventRecord>, AppError> {
-    let mut query = llm_usage_events::table
-        .filter(llm_usage_events::user_id.eq(filters.user_id.to_string()))
-        .into_boxed::<diesel::sqlite::Sqlite>();
+    let mut query = llm_usage_events::table.into_boxed::<diesel::sqlite::Sqlite>();
+    let agent_names = exact_values_filter(filters.agent_names);
+    let session_ids = exact_values_filter(filters.session_ids);
+    if session_ids.is_empty() {
+        query = query.filter(llm_usage_events::user_id.eq(filters.user_id.to_string()));
+        if !agent_names.is_empty() {
+            query = query.filter(llm_usage_events::agent_name.eq_any(agent_names));
+        }
+    } else {
+        // Only session keys are indexed on events, so the owner's sessions
+        // find the events. A session has one agent, so that filter goes with
+        // them; on the events it would draw SQLite to the agent's index.
+        let mut sessions = agent_sessions::table
+            .filter(agent_sessions::user_id.eq(filters.user_id.to_string()))
+            .filter(agent_sessions::session_id.eq_any(session_ids))
+            .select(agent_sessions::id)
+            .into_boxed::<diesel::sqlite::Sqlite>();
+        if !agent_names.is_empty() {
+            sessions = sessions.filter(agent_sessions::agent_name.eq_any(agent_names));
+        }
+        query = query.filter(llm_usage_events::session_pk.eq_any(sessions));
+    }
     if let Some(from) = filters.from {
         query = query.filter(llm_usage_events::observed_at.ge(timestamp_to_micros(from)));
     }
     if let Some(to) = filters.to {
         query = query.filter(llm_usage_events::observed_at.lt(timestamp_to_micros(to)));
-    }
-    let agent_names = exact_values_filter(filters.agent_names);
-    if !agent_names.is_empty() {
-        query = query.filter(llm_usage_events::agent_name.eq_any(agent_names));
-    }
-    let session_ids = exact_values_filter(filters.session_ids);
-    if !session_ids.is_empty() {
-        query = query.filter(llm_usage_events::session_id.eq_any(session_ids));
     }
     if let Some(session_pk) = filters.session_pk {
         query = query.filter(llm_usage_events::session_pk.eq(session_pk.to_string()));
@@ -783,14 +743,21 @@ fn load_filtered_events(
     if let Some(event_type) = filters.event_type.and_then(non_empty) {
         query = query.filter(llm_usage_events::event_type.eq(validate_event_type(event_type)?));
     }
-    let query = query
-        .order_by((
-            llm_usage_events::observed_at.desc(),
-            llm_usage_events::event_type.asc(),
-            llm_usage_events::id.desc(),
-        ))
+    // An index alone finds the page's ids, so only the events on the page are
+    // read: an event row holds its conversation, and each costs a disk read.
+    let newest_first = (
+        llm_usage_events::observed_at.desc(),
+        llm_usage_events::event_type.asc(),
+        llm_usage_events::id.desc(),
+    );
+    let page = query
+        .order_by(newest_first)
         .limit(filters.limit)
-        .offset(filters.offset);
+        .offset(filters.offset)
+        .select(llm_usage_events::id);
+    let query = llm_usage_events::table
+        .filter(llm_usage_events::id.eq_any(page))
+        .order_by(newest_first);
     let rows = if include_content {
         query
             .select(EventRow::as_select())
@@ -2103,6 +2070,10 @@ mod tests {
             json!({"role": "user", "text": "fix", "text_length": 11_usize})
         );
         assert!(session_segment(&mut database, OWNER_ID, session_pk, "zz", &query).is_err());
+        assert!(
+            session_segment(&mut database, Uuid::from_u128(2), session_pk, "r1", &query).is_err(),
+            "another owner cannot read the segment"
+        );
 
         let window = Window::parse(&PreviewQuery {
             entries: Some("-1".to_owned()),
