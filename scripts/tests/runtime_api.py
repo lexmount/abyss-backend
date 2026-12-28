@@ -41,6 +41,9 @@ def run(base, token, prefix="/v1/agent-usage", other_token=None):
     add("orphan", 4000000, None)
     add("reversed", 5000000, 4900000)
     add(None, 6100000, 6200000)
+    # Whitespace-only identities must not turn an idle hour into a call.
+    for blank in ("\t", "\r\n", " \t\u00a0\u2002\u3000\n"):
+        add(blank, 7200000, 10800000)
     add("ambiguous", 6300000, 6400000)
     add("ambiguous", 6500000, None)
     # Reusing an identity in another session does not join those sessions.

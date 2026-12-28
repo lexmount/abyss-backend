@@ -5,7 +5,13 @@ WITH pairs AS (
            MIN(observed_at) FILTER (WHERE event_type = 'request') AS started,
            MAX(observed_at) FILTER (WHERE event_type = 'response') AS finished
     FROM matched
-    WHERE TRIM(response_id) <> ''
+    -- SQL's default trim only strips spaces. Use Unicode White_Space to
+    -- reject blank identifiers, preserving the original key for grouping.
+    WHERE TRIM(response_id, char(
+        9, 10, 11, 12, 13, 32, 133, 160, 5760,
+        8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200,
+        8201, 8202, 8232, 8233, 8239, 8287, 12288
+    )) <> ''
     GROUP BY session_pk, response_id
     HAVING COUNT(*) = 2
 ), intervals AS (

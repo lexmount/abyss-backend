@@ -43,9 +43,11 @@ Deploy each API before its dashboard. Exercise overlapping calls, the exact
 gap boundary, long idle time, missing sides and filter isolation. Verify
 the HTTP result and desktop and mobile rendering on both review stacks.
 Compare two separately timed tasks in the same live Agent session with their
-combined estimate. The linked pull requests carry the validation results and
-the review handoff includes the local HTML report.
+combined estimate. [Validation evidence](https://github.com/lexmount/abyss-backend/pull/39) includes the
+real-session comparison. Both deployments estimated 8.068 s over two turns
+timed at 9.409 s in total, excluding 102.005 s between tasks. The review
+handoff includes the local HTML report and screenshots.
 
-- [Agent Data API design](https://github.com/lexmount/abyss-services/blob/task/estimate-agent-runtime/docs/estimate-agent-runtime.md) · [PR](https://github.com/lexmount/abyss-services/pulls?q=is%3Apr+head%3Atask%2Festimate-agent-runtime)
-- [Standalone usage dashboard design](https://github.com/lexmount/abyss-dashboard/blob/task/estimate-agent-runtime/docs/estimate-agent-runtime.md) · [PR](https://github.com/lexmount/abyss-dashboard/pulls?q=is%3Apr+head%3Atask%2Festimate-agent-runtime)
-- [Personal usage dashboard design](https://github.com/lexmount/abyss-frontend/blob/task/estimate-agent-runtime/docs/estimate-agent-runtime.md) · [PR](https://github.com/lexmount/abyss-frontend/pulls?q=is%3Apr+head%3Atask%2Festimate-agent-runtime)
+- [Agent Data API design](https://github.com/lexmount/abyss-services/blob/task/estimate-agent-runtime/docs/estimate-agent-runtime.md) · [PR](https://github.com/lexmount/abyss-services/pull/59)
+- [Standalone usage dashboard design](https://github.com/lexmount/abyss-dashboard/blob/task/estimate-agent-runtime/docs/estimate-agent-runtime.md) · [PR](https://github.com/lexmount/abyss-dashboard/pull/43)
+- [Personal usage dashboard design](https://github.com/lexmount/abyss-frontend/blob/task/estimate-agent-runtime/docs/estimate-agent-runtime.md) · [PR](https://github.com/lexmount/abyss-frontend/pull/118)
