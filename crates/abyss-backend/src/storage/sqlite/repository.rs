@@ -881,7 +881,7 @@ pub(super) fn usage_summary(
     };
 
     // Bind order mirrors the numbered placeholders in the query.
-    let rows = sql_query(SUMMARY_AGGREGATE_SQL)
+    let rows = sql_query(summary_sql(query.estimates_runtime()))
         .bind::<Bool, _>(dimensions.enabled(SummaryDimension::Day))
         .bind::<Bool, _>(dimensions.enabled(SummaryDimension::Device))
         .bind::<Bool, _>(dimensions.enabled(SummaryDimension::Agent))
@@ -904,6 +904,7 @@ pub(super) fn usage_summary(
         .bind::<BigInt, _>(limit)
         .bind::<Text, _>(&day_offsets)
         .load::<SummaryAggregateRow>(connection)?;
+    let estimated_runtime_ms = rows.first().and_then(|row| row.estimated_runtime_ms);
     let include_user = dimensions.enabled(SummaryDimension::User);
     let rows = rows
         .into_iter()
@@ -913,6 +914,7 @@ pub(super) fn usage_summary(
         from: query.from,
         to: query.to,
         group_by,
+        estimated_runtime_ms,
         rows,
         next_page_token: None,
     })
@@ -956,51 +958,74 @@ fn day_offsets(
 /// each matching any listed value; `?18`/`?19` event-type filter; `?20` row
 /// limit; `?21` the day offsets from [`day_offsets`], read only for the day
 /// dimension.
-const SUMMARY_AGGREGATE_SQL: &str = "\
-    WITH day_offsets(start_us, offset_us) AS MATERIALIZED ( \
-        SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?21) \
-    ) \
-    SELECT \
-        CASE WHEN ?1 THEN strftime( \
-            '%Y-%m-%d', \
-            (e.observed_at + ( \
-                SELECT o.offset_us FROM day_offsets o WHERE o.start_us <= e.observed_at \
-                ORDER BY o.start_us DESC LIMIT 1 \
-            )) / 1000000, \
-            'unixepoch' \
-        ) END AS day, \
-        CASE WHEN ?2 THEN d.host_name END AS host_name, \
-        CASE WHEN ?2 THEN d.platform END AS platform, \
-        CASE WHEN ?2 THEN d.os_version END AS os_version, \
-        CASE WHEN ?3 THEN e.agent_name END AS agent_name, \
-        CASE WHEN ?4 THEN e.llm_provider END AS llm_provider, \
-        CASE WHEN ?5 THEN e.llm_model END AS llm_model, \
-        CASE WHEN ?6 THEN e.event_type END AS event_type, \
-        COUNT(DISTINCT e.session_pk) AS sessions, \
-        COUNT(*) FILTER (WHERE e.event_type = 'request') AS requests, \
-        COUNT(*) FILTER (WHERE e.event_type = 'response') AS responses, \
-        COALESCE(SUM(e.input_tokens), 0) AS input_tokens, \
-        COALESCE(SUM(e.output_tokens), 0) AS output_tokens, \
-        COALESCE(SUM(e.cache_read_tokens), 0) AS cache_read_tokens, \
-        COALESCE(SUM(e.cache_write_tokens), 0) AS cache_write_tokens, \
-        COALESCE(SUM(e.reasoning_tokens), 0) AS reasoning_tokens, \
-        COALESCE(SUM(e.total_tokens), 0) AS total_tokens \
-    FROM llm_usage_events e \
-    LEFT JOIN devices d ON ?2 AND d.id = e.device_context_id \
-    WHERE e.user_id = ?7 \
-        AND e.observed_at >= ?8 \
-        AND e.observed_at < ?9 \
-        AND (?10 = 0 OR e.agent_name IN (SELECT value FROM json_each(?11))) \
-        AND (?12 = 0 OR e.session_id IN (SELECT value FROM json_each(?13))) \
-        AND (?14 = 0 OR e.llm_provider IN (SELECT value FROM json_each(?15))) \
-        AND (?16 = 0 OR e.llm_model IN (SELECT value FROM json_each(?17))) \
-        AND (?18 = 0 OR e.event_type = ?19) \
-    GROUP BY 1, 2, 3, 4, 5, 6, 7, 8 \
-    ORDER BY total_tokens DESC, agent_name ASC, day ASC \
-    LIMIT ?20";
+fn summary_sql(include_runtime: bool) -> String {
+    // Keep the window sort and second reference to matched off the ordinary
+    // summary path. Only these static fragments go into the SQL text.
+    let runtime = if include_runtime {
+        include_str!("runtime.sql")
+    } else {
+        "NULL"
+    };
+    format!(
+        "\
+        WITH day_offsets(start_us, offset_us) AS MATERIALIZED ( \
+            SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?21) \
+        ), \
+        matched AS ( \
+            SELECT \
+                e.session_pk, e.observed_at, e.response_id, e.event_type, \
+                e.agent_name, e.llm_provider, e.llm_model, \
+                e.input_tokens, e.output_tokens, e.cache_read_tokens, \
+                e.cache_write_tokens, e.reasoning_tokens, e.total_tokens, \
+                d.host_name, d.platform, d.os_version \
+            FROM llm_usage_events e \
+            LEFT JOIN devices d ON ?2 AND d.id = e.device_context_id \
+            WHERE e.user_id = ?7 \
+                AND e.observed_at >= ?8 \
+                AND e.observed_at < ?9 \
+                AND (?10 = 0 OR e.agent_name IN (SELECT value FROM json_each(?11))) \
+                AND (?12 = 0 OR e.session_id IN (SELECT value FROM json_each(?13))) \
+                AND (?14 = 0 OR e.llm_provider IN (SELECT value FROM json_each(?15))) \
+                AND (?16 = 0 OR e.llm_model IN (SELECT value FROM json_each(?17))) \
+                AND (?18 = 0 OR e.event_type = ?19) \
+        ) \
+        SELECT \
+            CASE WHEN ?1 THEN strftime( \
+                '%Y-%m-%d', \
+                (e.observed_at + ( \
+                    SELECT o.offset_us FROM day_offsets o WHERE o.start_us <= e.observed_at \
+                    ORDER BY o.start_us DESC LIMIT 1 \
+                )) / 1000000, \
+                'unixepoch' \
+            ) END AS day, \
+            CASE WHEN ?2 THEN e.host_name END AS host_name, \
+            CASE WHEN ?2 THEN e.platform END AS platform, \
+            CASE WHEN ?2 THEN e.os_version END AS os_version, \
+            CASE WHEN ?3 THEN e.agent_name END AS agent_name, \
+            CASE WHEN ?4 THEN e.llm_provider END AS llm_provider, \
+            CASE WHEN ?5 THEN e.llm_model END AS llm_model, \
+            CASE WHEN ?6 THEN e.event_type END AS event_type, \
+            COUNT(DISTINCT e.session_pk) AS sessions, \
+            COUNT(*) FILTER (WHERE e.event_type = 'request') AS requests, \
+            COUNT(*) FILTER (WHERE e.event_type = 'response') AS responses, \
+            COALESCE(SUM(e.input_tokens), 0) AS input_tokens, \
+            COALESCE(SUM(e.output_tokens), 0) AS output_tokens, \
+            COALESCE(SUM(e.cache_read_tokens), 0) AS cache_read_tokens, \
+            COALESCE(SUM(e.cache_write_tokens), 0) AS cache_write_tokens, \
+            COALESCE(SUM(e.reasoning_tokens), 0) AS reasoning_tokens, \
+            COALESCE(SUM(e.total_tokens), 0) AS total_tokens, \
+            ({runtime}) AS estimated_runtime_ms \
+        FROM matched e \
+        GROUP BY 1, 2, 3, 4, 5, 6, 7, 8 \
+        ORDER BY total_tokens DESC, agent_name ASC, day ASC \
+        LIMIT ?20"
+    )
+}
 
 #[derive(QueryableByName)]
 struct SummaryAggregateRow {
+    #[diesel(sql_type = Nullable<BigInt>)]
+    estimated_runtime_ms: Option<i64>,
     #[diesel(sql_type = Nullable<Text>)]
     day: Option<String>,
     #[diesel(sql_type = Nullable<Text>)]
@@ -1103,6 +1128,7 @@ const fn empty_summary(query: &SummaryQuery, group_by: Vec<String>) -> SummaryRe
         from: query.from,
         to: query.to,
         group_by,
+        estimated_runtime_ms: None,
         rows: Vec::new(),
         next_page_token: None,
     }
@@ -2224,6 +2250,12 @@ mod tests {
 
     #[test]
     fn summary_reads_events_only_from_covering_indexes() {
+        for runtime in [false, true] {
+            assert_summary_covered(runtime);
+        }
+    }
+
+    fn assert_summary_covered(runtime: bool) {
         #[derive(diesel::QueryableByName)]
         struct PlanStep {
             #[diesel(sql_type = diesel::sql_types::Text)]
@@ -2233,7 +2265,7 @@ mod tests {
 
         let plan = diesel::sql_query(format!(
             "EXPLAIN QUERY PLAN {}",
-            super::SUMMARY_AGGREGATE_SQL
+            super::summary_sql(runtime)
         ))
         .load::<PlanStep>(&mut database)
         .expect("summary should plan");

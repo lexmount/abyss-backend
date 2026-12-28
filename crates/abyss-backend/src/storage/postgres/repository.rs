@@ -73,51 +73,72 @@ define_sql_function!(fn least<ST: SingleValue>(left: ST, right: ST) -> ST);
 define_sql_function!(fn greatest<ST: SingleValue>(left: ST, right: ST) -> ST);
 
 /// Usage totals grouped in SQL.
-const SUMMARY_AGGREGATE_SQL: &str = "\
-    SELECT \
-        CASE WHEN $1 THEN to_char(e.observed_at AT TIME ZONE $30, 'YYYY-MM-DD') END AS day, \
-        CASE WHEN $2 THEN e.user_id END AS user_id, \
-        CASE WHEN $2 THEN NULLIF(btrim(u.name), '') END AS user_name, \
-        CASE WHEN $2 THEN u.email END AS user_email, \
-        CASE WHEN $3 THEN d.host_name END AS host_name, \
-        CASE WHEN $3 THEN d.platform END AS platform, \
-        CASE WHEN $3 THEN d.os_version END AS os_version, \
-        CASE WHEN $4 THEN e.agent_name END AS agent_name, \
-        CASE WHEN $5 THEN e.llm_provider END AS llm_provider, \
-        CASE WHEN $6 THEN e.llm_model END AS llm_model, \
-        CASE WHEN $7 THEN e.event_type END AS event_type, \
-        COUNT(DISTINCT e.session_pk)::bigint AS sessions, \
-        COUNT(*) FILTER (WHERE e.event_type = 'request')::bigint AS requests, \
-        COUNT(*) FILTER (WHERE e.event_type = 'response')::bigint AS responses, \
-        COALESCE(SUM(e.input_tokens), 0)::bigint AS input_tokens, \
-        COALESCE(SUM(e.output_tokens), 0)::bigint AS output_tokens, \
-        COALESCE(SUM(e.cache_read_tokens), 0)::bigint AS cache_read_tokens, \
-        COALESCE(SUM(e.cache_write_tokens), 0)::bigint AS cache_write_tokens, \
-        COALESCE(SUM(e.reasoning_tokens), 0)::bigint AS reasoning_tokens, \
-        COALESCE(SUM(e.total_tokens), 0)::bigint AS total_tokens \
-    FROM llm_usage_events e \
-    LEFT JOIN app_users u ON u.id = e.user_id \
-    LEFT JOIN devices d ON d.id = e.device_context_id \
-    WHERE e.user_id = $8 \
-        AND ($9 = false OR e.observed_at >= $10) \
-        AND ($11 = false OR e.observed_at < $12) \
-        AND ( \
-            $13 = false \
-            OR ($15 = true AND e.user_id = $14) \
-            OR ($15 = false AND ( \
-                u.email ILIKE $16 ESCAPE '\\' \
-                OR COALESCE(u.name, '') ILIKE $16 ESCAPE '\\' \
-            )) \
+fn summary_sql(include_runtime: bool) -> String {
+    // Keep the window sort and second reference to matched off the ordinary
+    // summary path. Only these static fragments go into the SQL text.
+    let runtime = if include_runtime {
+        include_str!("runtime.sql")
+    } else {
+        "NULL::bigint"
+    };
+    format!(
+        "\
+        WITH matched AS ( \
+            SELECT \
+                e.session_pk, e.observed_at, e.response_id, e.event_type, \
+                e.agent_name, e.llm_provider, e.llm_model, \
+                e.input_tokens, e.output_tokens, e.cache_read_tokens, \
+                e.cache_write_tokens, e.reasoning_tokens, e.total_tokens, \
+                d.host_name, d.platform, d.os_version, e.user_id, u.name AS user_name, u.email AS user_email \
+            FROM llm_usage_events e \
+            LEFT JOIN app_users u ON u.id = e.user_id \
+            LEFT JOIN devices d ON d.id = e.device_context_id \
+            WHERE e.user_id = $8 \
+                AND ($9 = false OR e.observed_at >= $10) \
+                AND ($11 = false OR e.observed_at < $12) \
+                AND ( \
+                    $13 = false \
+                    OR ($15 = true AND e.user_id = $14) \
+                    OR ($15 = false AND ( \
+                        u.email ILIKE $16 ESCAPE '\\' \
+                        OR COALESCE(u.name, '') ILIKE $16 ESCAPE '\\' \
+                    )) \
+                ) \
+                AND ($17 = false OR e.agent_name = ANY($18)) \
+                AND ($19 = false OR e.session_id = ANY($20)) \
+                AND ($21 = false OR e.session_pk = $22) \
+                AND ($23 = false OR e.llm_provider = ANY($24)) \
+                AND ($25 = false OR e.llm_model = ANY($26)) \
+                AND ($27 = false OR e.event_type = $28) \
         ) \
-        AND ($17 = false OR e.agent_name = ANY($18)) \
-        AND ($19 = false OR e.session_id = ANY($20)) \
-        AND ($21 = false OR e.session_pk = $22) \
-        AND ($23 = false OR e.llm_provider = ANY($24)) \
-        AND ($25 = false OR e.llm_model = ANY($26)) \
-        AND ($27 = false OR e.event_type = $28) \
-    GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 \
-    ORDER BY total_tokens DESC, agent_name ASC NULLS LAST, user_email ASC NULLS LAST, day ASC NULLS LAST \
-    LIMIT $29";
+        SELECT \
+            CASE WHEN $1 THEN to_char(e.observed_at AT TIME ZONE $30, 'YYYY-MM-DD') END AS day, \
+            CASE WHEN $2 THEN e.user_id END AS user_id, \
+            CASE WHEN $2 THEN NULLIF(btrim(e.user_name), '') END AS user_name, \
+            CASE WHEN $2 THEN e.user_email END AS user_email, \
+            CASE WHEN $3 THEN e.host_name END AS host_name, \
+            CASE WHEN $3 THEN e.platform END AS platform, \
+            CASE WHEN $3 THEN e.os_version END AS os_version, \
+            CASE WHEN $4 THEN e.agent_name END AS agent_name, \
+            CASE WHEN $5 THEN e.llm_provider END AS llm_provider, \
+            CASE WHEN $6 THEN e.llm_model END AS llm_model, \
+            CASE WHEN $7 THEN e.event_type END AS event_type, \
+            COUNT(DISTINCT e.session_pk)::bigint AS sessions, \
+            COUNT(*) FILTER (WHERE e.event_type = 'request')::bigint AS requests, \
+            COUNT(*) FILTER (WHERE e.event_type = 'response')::bigint AS responses, \
+            COALESCE(SUM(e.input_tokens), 0)::bigint AS input_tokens, \
+            COALESCE(SUM(e.output_tokens), 0)::bigint AS output_tokens, \
+            COALESCE(SUM(e.cache_read_tokens), 0)::bigint AS cache_read_tokens, \
+            COALESCE(SUM(e.cache_write_tokens), 0)::bigint AS cache_write_tokens, \
+            COALESCE(SUM(e.reasoning_tokens), 0)::bigint AS reasoning_tokens, \
+            COALESCE(SUM(e.total_tokens), 0)::bigint AS total_tokens, \
+            ({runtime}) AS estimated_runtime_ms \
+        FROM matched e \
+        GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 \
+        ORDER BY total_tokens DESC, agent_name ASC NULLS LAST, user_email ASC NULLS LAST, day ASC NULLS LAST \
+        LIMIT $29"
+    )
+}
 
 /// Validates and atomically ingests one batch for the authenticated owner.
 ///
@@ -269,12 +290,17 @@ pub fn usage_summary(
         },
         &group_by,
         &zone,
+        query.estimates_runtime(),
     )?;
+    // The scalar is common to all buckets, including when the limit is one.
+    let estimated_runtime_ms = rows.first().and_then(|row| row.estimated_runtime_ms);
+    let rows = rows.into_iter().map(SummaryRow::from).collect();
 
     Ok(SummaryResponse {
         from: query.from,
         to: query.to,
         group_by,
+        estimated_runtime_ms,
         rows,
         next_page_token: None,
     })
@@ -285,7 +311,8 @@ fn load_filtered_summary_rows(
     filters: &EventFilters<'_>,
     group_by: &[String],
     zone: &TimeZone,
-) -> Result<Vec<SummaryRow>, AppError> {
+    include_runtime: bool,
+) -> Result<Vec<SummaryAggregateRow>, AppError> {
     let dimensions = SummaryDimensions::from_group_by(group_by);
     let sql_filters = SummarySqlFilters::from_event_filters(filters)?;
     let user_id = sql_filters.user_id;
@@ -313,7 +340,7 @@ fn load_filtered_summary_rows(
     // The static query uses boolean gates for optional dimensions and filters.
     // This keeps user values in typed bind parameters and avoids dynamic SQL.
     // Bind order intentionally mirrors the numbered placeholders in the query.
-    sql_query(SUMMARY_AGGREGATE_SQL)
+    sql_query(summary_sql(include_runtime))
         .bind::<Bool, _>(dimensions.enabled(SummaryDimension::Day))
         .bind::<Bool, _>(dimensions.enabled(SummaryDimension::User))
         .bind::<Bool, _>(dimensions.enabled(SummaryDimension::Device))
@@ -345,7 +372,6 @@ fn load_filtered_summary_rows(
         .bind::<BigInt, _>(filters.limit)
         .bind::<Text, _>(zone.iana_name().unwrap_or("UTC"))
         .load::<SummaryAggregateRow>(connection)
-        .map(|rows| rows.into_iter().map(SummaryRow::from).collect())
         .map_err(AppError::from)
 }
 
@@ -1339,6 +1365,8 @@ impl SummarySqlFilters {
 
 #[derive(QueryableByName)]
 struct SummaryAggregateRow {
+    #[diesel(sql_type = Nullable<BigInt>)]
+    estimated_runtime_ms: Option<i64>,
     #[diesel(sql_type = Nullable<Text>)]
     day: Option<String>,
     #[diesel(sql_type = Nullable<SqlUuid>)]

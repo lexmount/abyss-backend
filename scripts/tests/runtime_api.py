@@ -1,0 +1,70 @@
+"""Check the optional runtime estimate through ingestion and the summary API."""
+
+from datetime import datetime, timedelta, timezone
+import json
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+import uuid
+
+
+def run(base, token, prefix="/v1/agent-usage", other_token=None):
+    key = "runtime-" + str(uuid.uuid4())
+    origin = datetime(2026, 1, 2, tzinfo=timezone.utc)
+
+    def at(ms):
+        return (origin + timedelta(milliseconds=ms)).isoformat()
+
+    events = []
+
+    def add(identity, start, end, session=key, model="alpha"):
+        for side, ms in [("request", start), ("response", end)]:
+            if ms is not None:
+                events.append({
+                    "event_id": f"{key}-{len(events)}",
+                    "session_id": session,
+                    "response_id": identity,
+                    "observed_at": at(ms),
+                    "device": {"host_name": key, "platform": "linux"},
+                    "agent": {"name": "codex"},
+                    "llm": {"provider": "openai", "model": model},
+                    "event_type": side,
+                })
+
+    # A nested call, an overlap, then gaps of exactly five seconds, just
+    # over five seconds and nearly one hour. Only the first gap contributes.
+    add("outer", 0, 10000)
+    add("nested", 1000, 2000)
+    add("overlap", 9000, 11000)
+    add("bridge", 16000, 17000)
+    add("split", 22001, 23001)
+    add("later", 3600000, 3612000)
+    add("orphan", 4000000, None)
+    add("reversed", 5000000, 4900000)
+    add(None, 6100000, 6200000)
+    add("ambiguous", 6300000, 6400000)
+    add("ambiguous", 6500000, None)
+    # Reusing an identity in another session does not join those sessions.
+    add("outer", 0, 2345, key + "-parallel", "beta")
+    headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+    upload = Request(base + prefix + "/events", json.dumps({"events": events[::-1]}).encode(), headers)
+    with urlopen(upload, timeout=20) as reply:
+        assert json.load(reply)["accepted"] == len(events)
+
+    def summary(credential=token, **options):
+        params = {"session_id": key, "include_runtime": "true", **options}
+        url = base + prefix + "/summary?" + urlencode(params, doseq=True)
+        with urlopen(Request(url, headers={"Authorization": "Bearer " + credential}), timeout=20) as reply:
+            return json.load(reply)
+
+    field = "estimated_runtime_ms"
+    assert summary()[field] == 30000
+    assert summary(to=at(3600000))[field] == 18000
+    assert summary(session_id=[key, key + "-parallel"], group_by="model", limit=1)[field] == 32345
+    assert summary(session_id=[key, key + "-parallel"], llm_model="beta")[field] == 2345
+    assert field not in summary(**{"from": at(3600001)})
+    assert field not in summary(event_type="request")
+    assert field not in summary(fields="token_usage")
+    assert field not in summary(include_runtime="false")
+    if other_token:
+        assert field not in summary(credential=other_token)
+    print("runtime: overlap, gaps, filters, session boundaries and projections passed")

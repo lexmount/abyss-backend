@@ -1,0 +1,51 @@
+# Standalone usage API — estimating Agent runtime
+
+A session can stay open overnight. A user wants to know how long their Agents
+worked in the selected range. The difference between the first and last event
+can mostly be time spent waiting for the next prompt.
+
+## What the number measures
+
+The personal dashboard requests `include_runtime=true` on its full usage
+summary. The optional top-level `estimated_runtime_ms` covers **all** matching
+events before grouping or limiting rows. Both sides must pass the same owner,
+time (inclusive start, exclusive end), session, Agent, provider and model
+filters. A single-side filter cannot supply a pair.
+
+Within one stored session, one request and one later response with the same
+nonblank `response_id` give one observed interval. Ignore missing, ambiguous
+and nonpositive pairs. Merge overlaps in start order using the furthest end
+seen so far, including nested calls. Bridge gaps of at most five seconds to
+allow for short tool calls and dispatch. A longer gap contributes **nothing**.
+For example, 8 s and 12 s of work one hour apart add 20 s. Independent
+sessions add even when concurrent. Sum before rounding to milliseconds.
+
+This estimates observed work. Local-only tools, long waits between calls,
+ongoing calls and exchanges crossing a range boundary can be missed. Short
+human pauses may count. No usable pair means the estimate is unavailable.
+There is no new collector, payload or permission requirement.
+
+## Read path
+
+Compute a scalar over the same filtered events in the same database statement
+as the summary. This keeps timing and counts on one snapshot and sends no
+event identities or conversation data to the browser. The extra grouping and
+window sort run only on request. Ordinary and token-only summaries keep their
+existing shape. Values remain bound parameters. Only fixed SQL fragments vary.
+PostgreSQL needs no migration. SQLite rebuilds the summary covering index
+with the response ID so timing reads avoid event pages holding large bodies.
+This costs index space and a one-time rebuild. The down migration restores
+the original index. No event data changes.
+
+## Delivery and evidence
+
+Deploy each API before its dashboard. Exercise overlapping calls, the exact
+gap boundary, long idle time, missing sides and filter isolation. Verify
+the HTTP result and desktop and mobile rendering on both review stacks.
+Compare two separately timed tasks in the same live Agent session with their
+combined estimate. The linked pull requests carry the validation results and
+the review handoff includes the local HTML report.
+
+- [Agent Data API design](https://github.com/lexmount/abyss-services/blob/task/estimate-agent-runtime/docs/estimate-agent-runtime.md) · [PR](https://github.com/lexmount/abyss-services/pulls?q=is%3Apr+head%3Atask%2Festimate-agent-runtime)
+- [Standalone usage dashboard design](https://github.com/lexmount/abyss-dashboard/blob/task/estimate-agent-runtime/docs/estimate-agent-runtime.md) · [PR](https://github.com/lexmount/abyss-dashboard/pulls?q=is%3Apr+head%3Atask%2Festimate-agent-runtime)
+- [Personal usage dashboard design](https://github.com/lexmount/abyss-frontend/blob/task/estimate-agent-runtime/docs/estimate-agent-runtime.md) · [PR](https://github.com/lexmount/abyss-frontend/pulls?q=is%3Apr+head%3Atask%2Festimate-agent-runtime)

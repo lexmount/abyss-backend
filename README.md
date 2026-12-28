@@ -119,6 +119,12 @@ curl \
 | `GET` | `/v1/agent-usage/search` | Search sessions through Elasticsearch or SQLite. |
 | `GET` | `/v1/agent-usage/sessions/{session_pk}/search` | Every hit of a query in one session (SQLite). |
 
+The full usage summary accepts `include_runtime=true` to return
+[`estimated_runtime_ms`](docs/estimate-agent-runtime.md) across all matching
+sessions before the row limit. The estimate merges overlapping request/response
+pairs per session and counts gaps up to five seconds. Longer gaps contribute
+nothing. Without a complete, timed pair the field is omitted.
+
 A turn is one user input and all the work it causes. The session list
 (`turns`) and header (`turn_count`) use the same turn assignments as the
 session timeline. The usage summary counts distinct sessions within each

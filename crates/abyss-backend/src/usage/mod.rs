@@ -202,6 +202,9 @@ pub struct SummaryQuery {
     pub tz: Option<String>,
     /// Selects the full or token-only response shape.
     pub fields: Option<SummaryFields>,
+    /// Include one runtime estimate over the full filtered set, before grouping.
+    #[serde(default)]
+    pub include_runtime: bool,
     /// User UUID, name, or email filter retained for the summary contract.
     pub user_filter: Option<String>,
     /// Agent-name filter; repeat the key to match any of several Agents.
@@ -220,6 +223,18 @@ pub struct SummaryQuery {
     pub event_type: Option<String>,
     /// Requested aggregate row limit.
     pub limit: Option<i64>,
+}
+
+impl SummaryQuery {
+    /// Timing needs both sides of a call and is never part of a token projection.
+    pub(crate) fn estimates_runtime(&self) -> bool {
+        self.include_runtime
+            && self.fields != Some(SummaryFields::TokenUsage)
+            && self
+                .event_type
+                .as_deref()
+                .is_none_or(|side| side.trim().is_empty())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
@@ -243,6 +258,9 @@ pub struct SummaryResponse {
     pub group_by: Vec<String>,
     /// Aggregate rows ordered by token usage and stable tie-breakers.
     pub rows: Vec<SummaryRow>,
+    /// Sum of active session intervals, omitted without a measurable pair.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_runtime_ms: Option<i64>,
     /// Reserved cursor field; summary queries are currently single-page.
     pub next_page_token: Option<String>,
 }
@@ -584,6 +602,25 @@ mod tests {
     }
 
     #[test]
+    fn only_full_two_sided_summaries_opt_into_runtime() {
+        for (query, enabled) in [
+            (json!({}), false),
+            (json!({"include_runtime": true}), true),
+            (
+                json!({"include_runtime": true, "fields": "token_usage"}),
+                false,
+            ),
+            (
+                json!({"include_runtime": true, "event_type": "request"}),
+                false,
+            ),
+        ] {
+            let parsed = serde_json::from_value::<SummaryQuery>(query).expect("summary query");
+            assert_eq!(parsed.estimates_runtime(), enabled);
+        }
+    }
+
+    #[test]
     fn summary_query_accepts_token_usage_fields_mode() {
         let query = serde_json::from_value::<SummaryQuery>(json!({
             "fields": "token_usage"
@@ -611,6 +648,7 @@ mod tests {
             from: None,
             to: None,
             group_by: vec!["day".to_owned()],
+            estimated_runtime_ms: Some(1200),
             rows: vec![SummaryRow {
                 day: Some("2026-07-01".to_owned()),
                 user_id: None,
