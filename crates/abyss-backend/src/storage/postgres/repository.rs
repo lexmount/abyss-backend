@@ -73,51 +73,86 @@ define_sql_function!(fn least<ST: SingleValue>(left: ST, right: ST) -> ST);
 define_sql_function!(fn greatest<ST: SingleValue>(left: ST, right: ST) -> ST);
 
 /// Usage totals grouped in SQL.
-const SUMMARY_AGGREGATE_SQL: &str = "\
-    SELECT \
-        CASE WHEN $1 THEN to_char(e.observed_at AT TIME ZONE $30, 'YYYY-MM-DD') END AS day, \
-        CASE WHEN $2 THEN e.user_id END AS user_id, \
-        CASE WHEN $2 THEN NULLIF(btrim(u.name), '') END AS user_name, \
-        CASE WHEN $2 THEN u.email END AS user_email, \
-        CASE WHEN $3 THEN d.host_name END AS host_name, \
-        CASE WHEN $3 THEN d.platform END AS platform, \
-        CASE WHEN $3 THEN d.os_version END AS os_version, \
-        CASE WHEN $4 THEN e.agent_name END AS agent_name, \
-        CASE WHEN $5 THEN e.llm_provider END AS llm_provider, \
-        CASE WHEN $6 THEN e.llm_model END AS llm_model, \
-        CASE WHEN $7 THEN e.event_type END AS event_type, \
-        COUNT(DISTINCT e.session_pk)::bigint AS sessions, \
-        COUNT(*) FILTER (WHERE e.event_type = 'request')::bigint AS requests, \
-        COUNT(*) FILTER (WHERE e.event_type = 'response')::bigint AS responses, \
-        COALESCE(SUM(e.input_tokens), 0)::bigint AS input_tokens, \
-        COALESCE(SUM(e.output_tokens), 0)::bigint AS output_tokens, \
-        COALESCE(SUM(e.cache_read_tokens), 0)::bigint AS cache_read_tokens, \
-        COALESCE(SUM(e.cache_write_tokens), 0)::bigint AS cache_write_tokens, \
-        COALESCE(SUM(e.reasoning_tokens), 0)::bigint AS reasoning_tokens, \
-        COALESCE(SUM(e.total_tokens), 0)::bigint AS total_tokens \
-    FROM llm_usage_events e \
-    LEFT JOIN app_users u ON u.id = e.user_id \
-    LEFT JOIN devices d ON d.id = e.device_context_id \
-    WHERE e.user_id = $8 \
-        AND ($9 = false OR e.observed_at >= $10) \
-        AND ($11 = false OR e.observed_at < $12) \
-        AND ( \
-            $13 = false \
-            OR ($15 = true AND e.user_id = $14) \
-            OR ($15 = false AND ( \
-                u.email ILIKE $16 ESCAPE '\\' \
-                OR COALESCE(u.name, '') ILIKE $16 ESCAPE '\\' \
-            )) \
-        ) \
-        AND ($17 = false OR e.agent_name = ANY($18)) \
-        AND ($19 = false OR e.session_id = ANY($20)) \
-        AND ($21 = false OR e.session_pk = $22) \
-        AND ($23 = false OR e.llm_provider = ANY($24)) \
-        AND ($25 = false OR e.llm_model = ANY($26)) \
-        AND ($27 = false OR e.event_type = $28) \
-    GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 \
-    ORDER BY total_tokens DESC, agent_name ASC NULLS LAST, user_email ASC NULLS LAST, day ASC NULLS LAST \
-    LIMIT $29";
+fn summary_sql(include_runtime: bool, group_by: &[String]) -> String {
+    // The pre-limit total and Agent rows share one interval calculation.
+    // Joining by Agent for finer groupings would repeat an Agent's time.
+    let (timings, total) = if include_runtime {
+        (
+            concat!(", runtime_by_agent AS (", include_str!("runtime.sql"), ")"),
+            "(SELECT ROUND(SUM(runtime_us) / 1000)::bigint FROM runtime_by_agent)",
+        )
+    } else {
+        ("", "NULL::bigint")
+    };
+    let (agent_join, agent_runtime) = if include_runtime && group_by == ["agent"] {
+        (
+            "LEFT JOIN runtime_by_agent r ON r.agent = e.agent_name",
+            "ROUND(MAX(r.runtime_us) / 1000)::bigint",
+        )
+    } else {
+        ("", "NULL::bigint")
+    };
+    format!(
+        "\
+        WITH matched AS ( \
+            SELECT \
+                e.id AS event_pk, \
+                e.session_pk, e.observed_at, e.response_id, e.event_type, \
+                e.agent_name, e.llm_provider, e.llm_model, \
+                e.input_tokens, e.output_tokens, e.cache_read_tokens, \
+                e.cache_write_tokens, e.reasoning_tokens, e.total_tokens, \
+                d.host_name, d.platform, d.os_version, e.user_id, u.name AS user_name, u.email AS user_email \
+            FROM llm_usage_events e \
+            LEFT JOIN app_users u ON u.id = e.user_id \
+            LEFT JOIN devices d ON d.id = e.device_context_id \
+            WHERE e.user_id = $8 \
+                AND ($9 = false OR e.observed_at >= $10) \
+                AND ($11 = false OR e.observed_at < $12) \
+                AND ( \
+                    $13 = false \
+                    OR ($15 = true AND e.user_id = $14) \
+                    OR ($15 = false AND ( \
+                        u.email ILIKE $16 ESCAPE '\\' \
+                        OR COALESCE(u.name, '') ILIKE $16 ESCAPE '\\' \
+                    )) \
+                ) \
+                AND ($17 = false OR e.agent_name = ANY($18)) \
+                AND ($19 = false OR e.session_id = ANY($20)) \
+                AND ($21 = false OR e.session_pk = $22) \
+                AND ($23 = false OR e.llm_provider = ANY($24)) \
+                AND ($25 = false OR e.llm_model = ANY($26)) \
+                AND ($27 = false OR e.event_type = $28) \
+                AND ($31 = false OR d.platform = ANY($32)) \
+        ) {timings} \
+        SELECT \
+            CASE WHEN $1 THEN to_char(e.observed_at AT TIME ZONE $30, 'YYYY-MM-DD') END AS day, \
+            CASE WHEN $2 THEN e.user_id END AS user_id, \
+            CASE WHEN $2 THEN NULLIF(btrim(e.user_name), '') END AS user_name, \
+            CASE WHEN $2 THEN e.user_email END AS user_email, \
+            CASE WHEN $3 THEN e.host_name END AS host_name, \
+            CASE WHEN $3 OR $33 THEN e.platform END AS platform, \
+            CASE WHEN $3 THEN e.os_version END AS os_version, \
+            CASE WHEN $4 THEN e.agent_name END AS agent_name, \
+            CASE WHEN $5 THEN e.llm_provider END AS llm_provider, \
+            CASE WHEN $6 THEN e.llm_model END AS llm_model, \
+            CASE WHEN $7 THEN e.event_type END AS event_type, \
+            COUNT(DISTINCT e.session_pk)::bigint AS sessions, \
+            COUNT(*) FILTER (WHERE e.event_type = 'request')::bigint AS requests, \
+            COUNT(*) FILTER (WHERE e.event_type = 'response')::bigint AS responses, \
+            COALESCE(SUM(e.input_tokens), 0)::bigint AS input_tokens, \
+            COALESCE(SUM(e.output_tokens), 0)::bigint AS output_tokens, \
+            COALESCE(SUM(e.cache_read_tokens), 0)::bigint AS cache_read_tokens, \
+            COALESCE(SUM(e.cache_write_tokens), 0)::bigint AS cache_write_tokens, \
+            COALESCE(SUM(e.reasoning_tokens), 0)::bigint AS reasoning_tokens, \
+            COALESCE(SUM(e.total_tokens), 0)::bigint AS total_tokens, \
+            {total} AS estimated_runtime_ms, \
+            {agent_runtime} AS agent_runtime_ms \
+        FROM matched e {agent_join} \
+        GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 \
+        ORDER BY total_tokens DESC, agent_name ASC NULLS LAST, user_email ASC NULLS LAST, day ASC NULLS LAST \
+        LIMIT $29"
+    )
+}
 
 /// Validates and atomically ingests one batch for the authenticated owner.
 ///
@@ -259,6 +294,7 @@ pub fn usage_summary(
             to: query.to,
             user_filter: query.user_filter.as_deref(),
             agent_names: &query.agent_name,
+            platforms: &query.platform,
             session_ids: &query.session_id,
             session_pk: None,
             llm_providers: &query.llm_provider,
@@ -269,12 +305,17 @@ pub fn usage_summary(
         },
         &group_by,
         &zone,
+        query.estimates_runtime(),
     )?;
+    // The scalar is common to all buckets, including when the limit is one.
+    let estimated_runtime_ms = rows.first().and_then(|row| row.estimated_runtime_ms);
+    let rows = rows.into_iter().map(SummaryRow::from).collect();
 
     Ok(SummaryResponse {
         from: query.from,
         to: query.to,
         group_by,
+        estimated_runtime_ms,
         rows,
         next_page_token: None,
     })
@@ -285,7 +326,8 @@ fn load_filtered_summary_rows(
     filters: &EventFilters<'_>,
     group_by: &[String],
     zone: &TimeZone,
-) -> Result<Vec<SummaryRow>, AppError> {
+    include_runtime: bool,
+) -> Result<Vec<SummaryAggregateRow>, AppError> {
     let dimensions = SummaryDimensions::from_group_by(group_by);
     let sql_filters = SummarySqlFilters::from_event_filters(filters)?;
     let user_id = sql_filters.user_id;
@@ -313,7 +355,7 @@ fn load_filtered_summary_rows(
     // The static query uses boolean gates for optional dimensions and filters.
     // This keeps user values in typed bind parameters and avoids dynamic SQL.
     // Bind order intentionally mirrors the numbered placeholders in the query.
-    sql_query(SUMMARY_AGGREGATE_SQL)
+    sql_query(summary_sql(include_runtime, group_by))
         .bind::<Bool, _>(dimensions.enabled(SummaryDimension::Day))
         .bind::<Bool, _>(dimensions.enabled(SummaryDimension::User))
         .bind::<Bool, _>(dimensions.enabled(SummaryDimension::Device))
@@ -344,8 +386,10 @@ fn load_filtered_summary_rows(
         .bind::<Text, _>(&event_type)
         .bind::<BigInt, _>(filters.limit)
         .bind::<Text, _>(zone.iana_name().unwrap_or("UTC"))
+        .bind::<Bool, _>(!sql_filters.platforms.is_empty())
+        .bind::<Array<Text>, _>(sql_filters.platforms)
+        .bind::<Bool, _>(dimensions.enabled(SummaryDimension::Platform))
         .load::<SummaryAggregateRow>(connection)
-        .map(|rows| rows.into_iter().map(SummaryRow::from).collect())
         .map_err(AppError::from)
 }
 
@@ -370,6 +414,7 @@ pub fn raw_events(
             to: query.to,
             user_filter: None,
             agent_names: &query.agent_name,
+            platforms: &query.platform,
             session_ids: &query.session_id,
             session_pk: query.session_pk,
             llm_providers: &query.llm_provider,
@@ -982,6 +1027,14 @@ fn load_filtered_events(
     if let Some(session_pk) = filters.session_pk {
         query = query.filter(llm_usage_events::session_pk.eq(session_pk));
     }
+    let platforms = exact_values_filter(filters.platforms);
+    if !platforms.is_empty() {
+        let device_ids = devices::table
+            .filter(devices::user_id.eq(filters.user_id))
+            .filter(devices::platform.eq_any(platforms))
+            .select(devices::id);
+        query = query.filter(llm_usage_events::device_context_id.eq_any(device_ids));
+    }
     let providers = exact_values_filter(filters.llm_providers);
     if !providers.is_empty() {
         query = query.filter(llm_usage_events::llm_provider.eq_any(providers));
@@ -1238,6 +1291,7 @@ struct EventFilters<'a> {
     user_filter: Option<&'a str>,
     /// Each list matches any of its values; an empty list matches everything.
     agent_names: &'a [String],
+    platforms: &'a [String],
     session_ids: &'a [String],
     session_pk: Option<Uuid>,
     llm_providers: &'a [String],
@@ -1258,10 +1312,11 @@ enum SummaryDimension {
     Provider,
     Model,
     EventType,
+    Platform,
 }
 
 impl SummaryDimension {
-    const COUNT: usize = 7;
+    const COUNT: usize = 8;
 
     const fn index(self) -> usize {
         match self {
@@ -1272,6 +1327,7 @@ impl SummaryDimension {
             Self::Provider => 4_usize,
             Self::Model => 5_usize,
             Self::EventType => 6_usize,
+            Self::Platform => 7_usize,
         }
     }
 }
@@ -1287,6 +1343,7 @@ impl SummaryDimensions {
             includes("provider"),
             includes("model"),
             includes("event_type"),
+            includes("platform"),
         ])
     }
 
@@ -1302,6 +1359,7 @@ struct SummarySqlFilters {
     user_filter_id: Option<Uuid>,
     user_filter_pattern: Option<String>,
     agent_names: Vec<String>,
+    platforms: Vec<String>,
     session_ids: Vec<String>,
     session_pk: Option<Uuid>,
     providers: Vec<String>,
@@ -1329,6 +1387,7 @@ impl SummarySqlFilters {
             user_filter_pattern,
             agent_names,
             session_ids,
+            platforms: exact_values_filter(filters.platforms),
             session_pk: filters.session_pk,
             providers,
             models,
@@ -1339,6 +1398,10 @@ impl SummarySqlFilters {
 
 #[derive(QueryableByName)]
 struct SummaryAggregateRow {
+    #[diesel(sql_type = Nullable<BigInt>)]
+    agent_runtime_ms: Option<i64>,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    estimated_runtime_ms: Option<i64>,
     #[diesel(sql_type = Nullable<Text>)]
     day: Option<String>,
     #[diesel(sql_type = Nullable<SqlUuid>)]
@@ -1384,6 +1447,7 @@ struct SummaryAggregateRow {
 impl From<SummaryAggregateRow> for SummaryRow {
     fn from(row: SummaryAggregateRow) -> Self {
         Self {
+            estimated_runtime_ms: row.agent_runtime_ms,
             day: row.day,
             user_id: row.user_id,
             user_name: row.user_name,
@@ -1493,6 +1557,7 @@ mod tests {
             to: None,
             user_filter: Some(" Alice_% "),
             agent_names: &[" claude-desktop ".to_owned(), "codex".to_owned()],
+            platforms: &[" macos ".to_owned(), "macos".to_owned()],
             session_ids: &[" session-1 ".to_owned(), "session-2".to_owned()],
             session_pk: None,
             llm_providers: &["OpenAI".to_owned(), " ".to_owned()],
@@ -1518,6 +1583,7 @@ mod tests {
             Some("%Alice\\_\\%%")
         );
         assert_eq!(sql_filters.agent_names, ["claude-desktop", "codex"]);
+        assert_eq!(sql_filters.platforms, ["macos"]);
         assert_eq!(sql_filters.session_ids, ["session-1", "session-2"]);
         assert_eq!(sql_filters.session_pk, None);
         assert_eq!(sql_filters.providers, ["OpenAI"]);

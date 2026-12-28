@@ -75,7 +75,14 @@ pub fn parse_group_by(raw: Option<&str>) -> Vec<String> {
         .filter(|value| {
             matches!(
                 value.as_str(),
-                "day" | "user" | "device" | "agent" | "provider" | "model" | "event_type"
+                "day"
+                    | "user"
+                    | "device"
+                    | "platform"
+                    | "agent"
+                    | "provider"
+                    | "model"
+                    | "event_type"
             )
         })
         .collect();

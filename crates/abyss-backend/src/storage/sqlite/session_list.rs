@@ -20,12 +20,15 @@ use super::{
 };
 
 /// Per-session activity with the filters that apply before paging, read from
-/// the session rows and `session_usage` without touching an event.
+/// session rows and `session_usage`. A platform filter needs one device from
+/// matching events because a session's current device can change. The scalar
+/// lookup picks a single device so it cannot multiply the session totals.
 ///
 /// Bind order: `?1` owner, `?2`/`?3` agent filter flag and JSON name list,
 /// `?4`/`?5` lower activity bound, `?6`/`?7` upper start bound, `?8`/`?9`
 /// JSON provider list and `?10`/`?11` JSON model list a session must have used
-/// at least one of.
+/// at least one of. `?12`/`?13` filter the device platform.
+/// `?14`/`?15` limit the candidates by session key.
 const ACTIVITY_CTE: &str = "\
     WITH activity AS ( \
         SELECT \
@@ -46,17 +49,28 @@ const ACTIVITY_CTE: &str = "\
             title_facts.label_length AS title_length, \
             st.purpose AS purpose \
         FROM agent_sessions s \
-        JOIN devices d ON d.id = s.device_context_id \
+        JOIN devices d ON d.id = CASE WHEN ?12 THEN ( \
+            SELECT e.device_context_id FROM llm_usage_events e \
+            JOIN devices ed ON ed.id = e.device_context_id \
+            WHERE e.session_pk = s.id AND e.user_id = s.user_id \
+                AND ed.platform IN (SELECT value FROM json_each(?13)) \
+                AND (?4 = 0 OR e.observed_at >= ?5) \
+                AND (?6 = 0 OR e.observed_at < ?7) \
+                AND (?8 = 0 OR e.llm_provider IN (SELECT value FROM json_each(?9))) \
+                AND (?10 = 0 OR e.llm_model IN (SELECT value FROM json_each(?11))) \
+            ORDER BY e.observed_at DESC, e.id DESC LIMIT 1 \
+        ) ELSE s.device_context_id END \
         LEFT JOIN session_titles st ON st.session_pk = s.id AND st.user_id = s.user_id \
         LEFT JOIN llm_usage_event_stream_facts title_facts ON title_facts.event_pk = st.title_event_pk \
         LEFT JOIN session_usage u ON u.session_pk = s.id \
         WHERE s.user_id = ?1 \
             AND (?2 = 0 OR s.agent_name IN (SELECT value FROM json_each(?3))) \
-            AND (?8 = 0 OR EXISTS ( \
+            AND (?14 = 0 OR s.id IN (SELECT value FROM json_each(?15))) \
+            AND (?12 OR ?8 = 0 OR EXISTS ( \
                 SELECT 1 FROM session_usage p \
                 WHERE p.session_pk = s.id \
                     AND p.llm_provider IN (SELECT value FROM json_each(?9)))) \
-            AND (?10 = 0 OR EXISTS ( \
+            AND (?12 OR ?10 = 0 OR EXISTS ( \
                 SELECT 1 FROM session_usage m \
                 WHERE m.session_pk = s.id \
                     AND m.llm_model IN (SELECT value FROM json_each(?11)))) \
@@ -118,6 +132,8 @@ pub(super) fn list_sessions(
     let agent_names = json_list(&query.agent_names, "agent")?;
     let providers = json_list(&query.llm_providers, "provider")?;
     let models = json_list(&query.llm_models, "model")?;
+    let platforms = json_list(&query.platforms, "platform")?;
+    let session_pks = json_list(&query.session_pks, "session key")?;
     let has_agents = !query.agent_names.is_empty();
     let from = query.from.map_or(0, timestamp_to_micros);
     let to = query.to.map_or(0, timestamp_to_micros);
@@ -136,12 +152,16 @@ pub(super) fn list_sessions(
     .bind::<Text, _>(&providers)
     .bind::<Bool, _>(!query.llm_models.is_empty())
     .bind::<Text, _>(&models)
+    .bind::<Bool, _>(!query.platforms.is_empty())
+    .bind::<Text, _>(&platforms)
+    .bind::<Bool, _>(!query.session_pks.is_empty())
+    .bind::<Text, _>(&session_pks)
     .get_result::<CountRow>(connection)?
     .total;
 
     let rows = sql_query(format!(
         "{ACTIVITY_CTE} SELECT * FROM filtered \
-         ORDER BY last_activity_at DESC, session_pk DESC LIMIT ?12 OFFSET ?13"
+         ORDER BY last_activity_at DESC, session_pk DESC LIMIT ?16 OFFSET ?17"
     ))
     .bind::<Text, _>(user_id.to_string())
     .bind::<Bool, _>(has_agents)
@@ -154,6 +174,10 @@ pub(super) fn list_sessions(
     .bind::<Text, _>(&providers)
     .bind::<Bool, _>(!query.llm_models.is_empty())
     .bind::<Text, _>(&models)
+    .bind::<Bool, _>(!query.platforms.is_empty())
+    .bind::<Text, _>(&platforms)
+    .bind::<Bool, _>(!query.session_pks.is_empty())
+    .bind::<Text, _>(&session_pks)
     .bind::<BigInt, _>(i64::from(query.page_size))
     .bind::<BigInt, _>(query.offset)
     .load::<SessionListRow>(connection)?;
@@ -193,7 +217,7 @@ pub(super) fn list_sessions(
     Ok(SessionListResponse::new(query, total, items))
 }
 
-fn json_list(values: &[String], filter: &str) -> Result<String, AppError> {
+fn json_list(values: &[impl serde::Serialize], filter: &str) -> Result<String, AppError> {
     serde_json::to_string(values)
         .map_err(|error| AppError::internal(format!("serialize {filter} filter: {error}")))
 }

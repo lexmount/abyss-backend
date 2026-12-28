@@ -822,6 +822,8 @@ def main() -> None:
     run(args.base_url.rstrip("/"), args.token, args.run_id, args.in_session_search)
     from comparison_api import run as run_comparison
     run_comparison(args.base_url.rstrip("/"), args.token)
+    from runtime_api import run as run_runtime
+    run_runtime(args.base_url.rstrip("/"), args.token)
 
 
 if __name__ == "__main__":
