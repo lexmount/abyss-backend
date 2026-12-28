@@ -54,6 +54,51 @@ def run(base, token, prefix="/v1/agent-usage", other_token=None):
     moving = key + "-moving"
     add("mac", 0, 8000, moving, key + "-mac", "macos")
     add("win", 10000, 20000, moving, key + "-win", "windows")
+    def call(identity):
+        return {"role": "tool_call", "call_id": identity, "name": "exec", "text": "{}"}
+
+    def result(identity, text=""):
+        return {"role": "tool_result", "call_id": identity, "text": text}
+
+    def tool(session, at_ms, side, entries, **fields):
+        add(None, at_ms if side == "request" else None, at_ms if side == "response" else None,
+            key + session, platform=fields.pop("platform", "linux"))
+        events[-1].update(conversation={"completeness": "complete", "entries": entries}, **fields)
+
+    # Two parallel tools, a nested model call and a retransmission. A request
+    # carrying history can contain both stale and genuinely new results.
+    combined = key + "-combined"
+    add("before", 0, 1000, combined)
+    events[-1]["conversation"] = {"completeness": "complete", "entries": [call("x"), call("y")]}
+    add("during", 8000, 9000, combined)
+    add("after", 21000, 22000, combined)
+    events[-2]["conversation"] = {
+        "completeness": "complete",
+        "entries": [call("x"), call("y"), result("x"), result("y")],
+    }
+    tool("-combined", 50000, "request", [result("x")])
+    tool("-timed", 1000, "response", [call("x"), call("y")])
+    tool("-timed", 3601000, "request", [
+        result("x", "Chunk ID: a42f\nWall time: 7.125 seconds\nOutput:"),
+        result("y", "Wall time: 2 seconds\nOutput:\nWall time: 3600 seconds"),
+    ])
+    tool("-limit", 600000, "request", [result("x")])
+    tool("-limit", 0, "response", [call("x")])
+    tool("-late", 0, "response", [call("x")])
+    tool("-late", 600001, "request", [result("x", "Output:\nWall time: 5 seconds")])
+    tool("-late", 700000, "request", [result("x", "Wall time: 7 seconds")])
+    tool("-invalid", 1000, "response", [call(x) for x in ["x", "x", "old", " \t", "mixed"]])
+    tool("-invalid", 21000, "request", [
+        result("old"), {"role": "assistant", "text": "history"}, result("x"), result(" \t"),
+    ])
+    tool("-invalid", 24000, "request", [result("mixed"), {"role": "user", "text": "new turn"}])
+    tool("-invalid", 1000, "response", [call("z")], turn_id="one")
+    tool("-invalid", 21000, "request", [result("z")], turn_id="two")
+    tool("-invalid", 1000, "response", [call("child")], subagent_id="a")
+    tool("-invalid", 21000, "request", [result("child")], subagent_id="b")
+    tool("-moved", 1000, "response", [call("x")])
+    tool("-moved", 11000, "request", [result("x")], platform="macos")
+    tool("-moved", 31000, "request", [result("x")])
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
     upload = Request(base + prefix + "/events", json.dumps({"events": events}).encode(), headers)
     with urlopen(upload, timeout=20) as reply:
@@ -68,6 +113,19 @@ def run(base, token, prefix="/v1/agent-usage", other_token=None):
         return get("/summary", **{"session_id": key, "include_runtime": "true", **options})
 
     field = "estimated_runtime_ms"
+    assert summary(session_id=combined)[field] == 22000
+    assert summary(session_id=combined, to=at(21000))[field] == 2000
+    assert summary(session_id=key + "-timed")[field] == 7125
+    assert summary(session_id=key + "-limit")[field] == 600000
+    for suffix in ("-late", "-invalid"):
+        assert field not in summary(session_id=key + suffix)
+    assert summary(session_id=key + "-moved")[field] == 10000
+    assert field not in summary(session_id=key + "-moved", platform="linux")
+    assert field not in summary(session_id=key + "-moved", **{"from": at(1001)})
+    assert field not in summary(session_id=key + "-timed", event_type="response")
+    if other_token:
+        assert field not in summary(session_id=combined, credential=other_token)
+    print("runtime: parallel tools, explicit durations, replay, idle cutoff and scope passed")
     assert summary()[field] == 30000
     assert summary(to=at(3600000))[field] == 18000
     assert summary(session_id=[key, key + "-parallel"], group_by="model", limit=1)[field] == 32345

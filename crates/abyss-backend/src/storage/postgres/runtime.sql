@@ -14,22 +14,65 @@ WITH pairs AS (
     ) <> ''
     GROUP BY session_pk, response_id
     HAVING COUNT(*) = 2
-), intervals AS (
-    -- A nested call can finish before an earlier one. LAG(finished) would
-    -- charge some of the enclosing call twice. Break ties deterministically.
-    SELECT started, finished,
+), model_calls AS (
+    SELECT session_pk, started, finished,
            MAX(finished) OVER (
                PARTITION BY session_pk ORDER BY started, finished, response_id
                ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
            ) AS previous_end
     FROM pairs
     WHERE finished > started
+), ranked_tools AS (
+    -- Rank before filtering endpoints. Neither a replay nor an ambiguous
+    -- call can become eligible just because a filter hid the original.
+    SELECT t.*,
+           COUNT(*) OVER identity_scope AS occurrences,
+           ROW_NUMBER() OVER (
+               identity_scope ORDER BY observed_at, event_pk, entry_index
+           ) AS position
+    FROM llm_usage_tool_timings t
+    WHERE session_pk IN (SELECT session_pk FROM matched)
+    WINDOW identity_scope AS (
+        PARTITION BY session_pk, subagent_id, turn_id, call_id, is_result
+    )
+), tools AS (
+    SELECT t.session_pk,
+           MIN(t.observed_at) FILTER (WHERE NOT is_result) AS started,
+           MIN(t.observed_at) FILTER (WHERE is_result) AS finished,
+           MAX(t.duration_us) AS duration_us
+    FROM ranked_tools t
+    JOIN matched endpoint ON endpoint.event_pk = t.event_pk
+    WHERE position = 1 AND (is_result OR occurrences = 1)
+    GROUP BY t.session_pk, t.subagent_id, t.turn_id, t.call_id
+), spans AS (
+    -- Bridge short dispatch gaps between model calls only. UNION collapses
+    -- identical spans so the final window order is unambiguous.
+    SELECT session_pk,
+           CASE WHEN started > previous_end AND started - previous_end <= INTERVAL '5 seconds'
+                THEN previous_end ELSE started END AS started,
+           finished
+    FROM model_calls
+    UNION
+    -- Anchor a reported duration at the result, clipped to the observed
+    -- window. An unmeasured long wait could be an approval or a paused job.
+    SELECT session_pk,
+           CASE WHEN duration_us IS NULL THEN started
+                ELSE GREATEST(started, finished - duration_us * INTERVAL '1 microsecond') END,
+           finished
+    FROM tools
+    WHERE finished > started AND (duration_us IS NULL OR duration_us > 0)
+      AND (duration_us IS NOT NULL OR finished - started <= INTERVAL '10 minutes')
+), intervals AS (
+    -- Nested model calls and parallel tools count once within a session.
+    SELECT started, finished,
+           MAX(finished) OVER (
+               PARTITION BY session_pk ORDER BY started, finished
+               ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+           ) AS previous_end
+    FROM spans
 )
--- Bridge at most five seconds of tool/dispatch time. A longer gap adds
--- nothing. Sum before rounding so short calls accumulate across sessions.
 SELECT ROUND(SUM(EXTRACT(EPOCH FROM CASE
-    WHEN previous_end IS NULL OR started - previous_end > INTERVAL '5 seconds'
-        THEN finished - started
+    WHEN previous_end IS NULL OR started > previous_end THEN finished - started
     ELSE GREATEST(finished - previous_end, INTERVAL '0 seconds')
 END)) * 1000)::bigint
 FROM intervals

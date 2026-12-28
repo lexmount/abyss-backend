@@ -987,6 +987,7 @@ fn summary_sql(include_runtime: bool) -> String {
         ), \
         matched AS ( \
             SELECT \
+                e.id AS event_pk, \
                 e.session_pk, e.observed_at, e.response_id, e.event_type, \
                 e.agent_name, e.llm_provider, e.llm_model, \
                 e.input_tokens, e.output_tokens, e.cache_read_tokens, \
@@ -2247,6 +2248,50 @@ mod tests {
         let response =
             usage_summary(database, &query, OWNER_ID, 500).expect("summary should succeed");
         serde_json::to_value(response.rows).expect("rows should serialize")
+    }
+
+    #[test]
+    fn tool_projection_backfills_existing_events_and_matches_ingestion() {
+        use diesel::connection::SimpleConnection as _;
+
+        let mut database = database();
+        let event = |side: &str, time: &str, role: &str, text: &str| {
+            json!({
+                "event_id": side, "observed_at": time, "session_id": "job",
+                "device": {"host_name": "test", "platform": "linux"},
+                "agent": {"name": "codex"}, "event_type": side,
+                "llm": {"provider": "openai", "model": "alpha"},
+                "conversation": {"completeness": "complete", "entries": [
+                    {"role": role, "text": text, "call_id": "job-1"}
+                ]}
+            })
+        };
+        let request = serde_json::from_value(json!({
+            "events": [
+                event("response", "2026-09-01T12:00:00Z", "tool_call", "{}"),
+                event("request", "2026-09-01T13:00:00Z", "tool_result", "Wall time: 9.5 seconds")
+            ]
+        }))
+        .unwrap();
+        ingest_events(&mut database, &request, OWNER_ID, 100).unwrap();
+        let query = serde_json::from_value(json!({"include_runtime": true})).unwrap();
+        let runtime = |connection: &mut SqliteConnection| {
+            usage_summary(connection, &query, OWNER_ID, 500)
+                .unwrap()
+                .estimated_runtime_ms
+        };
+        assert_eq!(runtime(&mut database), Some(9500_i64));
+        database
+            .batch_execute(include_str!(
+                "../../../migrations-sqlite/20261228010000_tool_timings/down.sql"
+            ))
+            .unwrap();
+        database
+            .batch_execute(include_str!(
+                "../../../migrations-sqlite/20261228010000_tool_timings/up.sql"
+            ))
+            .unwrap();
+        assert_eq!(runtime(&mut database), Some(9500_i64));
     }
 
     #[test]

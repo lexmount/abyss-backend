@@ -85,6 +85,7 @@ fn summary_sql(include_runtime: bool) -> String {
         "\
         WITH matched AS ( \
             SELECT \
+                e.id AS event_pk, \
                 e.session_pk, e.observed_at, e.response_id, e.event_type, \
                 e.agent_name, e.llm_provider, e.llm_model, \
                 e.input_tokens, e.output_tokens, e.cache_read_tokens, \
