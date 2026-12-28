@@ -23,6 +23,9 @@ pub struct SessionListQuery {
     /// Operating systems of the devices that recorded these sessions.
     #[serde(default)]
     pub platform: Vec<String>,
+    /// Limit the owner-scoped list to these session keys, e.g. search candidates.
+    #[serde(default)]
+    pub session_pk: Vec<Uuid>,
     /// Keeps sessions with at least one event from any of these LLM providers.
     #[serde(default)]
     pub llm_provider: Vec<String>,
@@ -44,6 +47,8 @@ pub struct ValidatedSessionListQuery {
     pub agent_names: Vec<String>,
     /// Exact device platforms, or empty for any.
     pub platforms: Vec<String>,
+    /// Candidate keys, or empty for all sessions in scope.
+    pub session_pks: Vec<Uuid>,
     /// Exact providers; a session must have used one, or empty for any.
     pub llm_providers: Vec<String>,
     /// Exact models; a session must have used one, or empty for any.
@@ -78,6 +83,7 @@ impl SessionListQuery {
             to: self.to,
             agent_names: exact_values_filter(&self.agent_name),
             platforms: exact_values_filter(&self.platform),
+            session_pks: self.session_pk,
             llm_providers: exact_values_filter(&self.llm_provider),
             llm_models: exact_values_filter(&self.llm_model),
             page,

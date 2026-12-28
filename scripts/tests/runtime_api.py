@@ -48,8 +48,14 @@ def run(base, token, prefix="/v1/agent-usage", other_token=None):
     add("ambiguous", 6500000, None)
     # Reusing an identity in another session does not join those sessions.
     add("outer", 0, 2345, key + "-parallel", "beta", "windows")
+    events.reverse()  # Deliver the above calls out of order.
+    # One native session can move to a new device. Its last device cannot
+    # determine membership in an earlier time window or model scope.
+    moving = key + "-moving"
+    add("mac", 0, 8000, moving, key + "-mac", "macos")
+    add("win", 10000, 20000, moving, key + "-win", "windows")
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
-    upload = Request(base + prefix + "/events", json.dumps({"events": events[::-1]}).encode(), headers)
+    upload = Request(base + prefix + "/events", json.dumps({"events": events}).encode(), headers)
     with urlopen(upload, timeout=20) as reply:
         assert json.load(reply)["accepted"] == len(events)
 
@@ -87,7 +93,21 @@ def run(base, token, prefix="/v1/agent-usage", other_token=None):
     assert sessions[1] in {item["session_id"] for item in picker["items"]}
     assert all(item["platform"] == "windows" for item in picker["items"])
     assert not get("/sessions", platform=key)["total_sessions"]
+    earlier = {"platform": "macos", "llm_model": key + "-mac", "to": at(9000)}
+    assert summary(session_id=moving, **earlier)[field] == 8000
+    candidates = get("/sessions", **earlier)
+    assert candidates["total_sessions"] == 1
+    moved = candidates["items"][0]
+    assert moved["platform"] == "macos" and moved["session_id"] == moving
+    keys = [moved["session_pk"], str(uuid.uuid4())]
+    assert get("/sessions", session_pk=keys, platform="macos", to=at(9000))["total_sessions"] == 1
+    assert not get("/sessions", session_pk=keys, platform="windows", to=at(9000))["items"]
+    assert not get("/sessions", session_pk=keys, platform="windows", llm_model=key + "-mac")["items"]
+    later = get("/sessions", session_pk=keys, platform="windows", **{"from": at(10000)})
+    assert later["total_sessions"] == 1 and later["items"][0]["platform"] == "windows"
+    assert summary(session_id=moving, platform="windows")[field] == 10000
     if other_token:
+        assert not get("/sessions", other_token, session_pk=keys, platform="windows")["items"]
         assert field not in summary(credential=other_token)
         assert not summary(**scope, credential=other_token, platform="windows")["rows"]
-    print("runtime: overlap, gaps, operating system filters, session boundaries and projections passed")
+    print("runtime: overlap, gaps, operating system filters, device moves, session boundaries and projections passed")

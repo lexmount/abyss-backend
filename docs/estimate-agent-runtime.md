@@ -49,6 +49,14 @@ daily rows, counting sessions or paging. The summary also accepts
 requesting host names or OS versions. Grouping by device keeps its full
 meaning. No schema change or search reindexing is needed.
 
+A session may move between systems. With a platform filter the session
+list chooses the most recent device from that session's matching events,
+including the time, model and provider constraints, before paging. This
+keeps one row and full-session totals. Unfiltered requests retain the
+session's current device without an event lookup. An optional repeated
+`session_pk` restricts the same owner-scoped list to candidates such as
+a page of full-text results.
+
 ## Delivery and evidence
 
 Deploy each API before its dashboard. Exercise overlapping calls, the exact

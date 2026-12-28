@@ -19,12 +19,15 @@ use crate::{
 use super::repository::session_structure;
 
 /// Per-session activity with the filters that apply before paging, read from
-/// the session rows and `session_usage` without touching an event.
+/// session rows and `session_usage`. A platform filter needs one device from
+/// matching events because a session's current device can change. The scalar
+/// lookup picks a single device so it cannot multiply the session totals.
 ///
 /// Bind order: `$1` owner, `$2`/`$3` agent filter flag and names, `$4`/`$5`
 /// lower activity bound, `$6`/`$7` upper start bound, `$8`/`$9` providers and
 /// `$10`/`$11` models a session must have used at least one of.
 /// `$12`/`$13` filter the device platform.
+/// `$14`/`$15` limit the candidates by session key.
 const ACTIVITY_CTE: &str = "\
     WITH activity AS ( \
         SELECT \
@@ -45,17 +48,27 @@ const ACTIVITY_CTE: &str = "\
             title_facts.label_length AS title_length, \
             st.purpose AS purpose \
         FROM agent_sessions s \
-        JOIN devices d ON d.id = s.device_context_id \
+        JOIN devices d ON d.id = CASE WHEN $12 THEN ( \
+            SELECT e.device_context_id FROM llm_usage_events e \
+            JOIN devices ed ON ed.id = e.device_context_id \
+            WHERE e.session_pk = s.id AND e.user_id = s.user_id \
+                AND ed.platform = ANY($13) \
+                AND ($4 = false OR e.observed_at >= $5) \
+                AND ($6 = false OR e.observed_at < $7) \
+                AND ($8 = false OR e.llm_provider = ANY($9)) \
+                AND ($10 = false OR e.llm_model = ANY($11)) \
+            ORDER BY e.observed_at DESC, e.id DESC LIMIT 1 \
+        ) ELSE s.device_context_id END \
         LEFT JOIN session_titles st ON st.session_pk = s.id \
         LEFT JOIN llm_usage_event_stream_facts title_facts ON title_facts.event_pk = st.title_event_pk \
         LEFT JOIN session_usage u ON u.session_pk = s.id \
         WHERE s.user_id = $1 \
             AND ($2 = false OR s.agent_name = ANY($3)) \
-            AND ($12 = false OR d.platform = ANY($13)) \
-            AND ($8 = false OR EXISTS ( \
+            AND ($14 = false OR s.id = ANY($15)) \
+            AND ($12 OR $8 = false OR EXISTS ( \
                 SELECT 1 FROM session_usage p \
                 WHERE p.session_pk = s.id AND p.llm_provider = ANY($9))) \
-            AND ($10 = false OR EXISTS ( \
+            AND ($12 OR $10 = false OR EXISTS ( \
                 SELECT 1 FROM session_usage m \
                 WHERE m.session_pk = s.id AND m.llm_model = ANY($11))) \
         GROUP BY s.id, d.host_name, d.platform, st.title_event_pk, \
@@ -137,12 +150,14 @@ pub(super) fn list_sessions(
     .bind::<Array<Text>, _>(&query.llm_models)
     .bind::<Bool, _>(!query.platforms.is_empty())
     .bind::<Array<Text>, _>(&query.platforms)
+    .bind::<Bool, _>(!query.session_pks.is_empty())
+    .bind::<Array<SqlUuid>, _>(&query.session_pks)
     .get_result::<CountRow>(connection)?
     .total;
 
     let rows = sql_query(format!(
         "{ACTIVITY_CTE} SELECT * FROM filtered \
-         ORDER BY last_activity_at DESC, session_pk DESC LIMIT $14 OFFSET $15"
+         ORDER BY last_activity_at DESC, session_pk DESC LIMIT $16 OFFSET $17"
     ))
     .bind::<SqlUuid, _>(user_id)
     .bind::<Bool, _>(has_agents)
@@ -157,6 +172,8 @@ pub(super) fn list_sessions(
     .bind::<Array<Text>, _>(&query.llm_models)
     .bind::<Bool, _>(!query.platforms.is_empty())
     .bind::<Array<Text>, _>(&query.platforms)
+    .bind::<Bool, _>(!query.session_pks.is_empty())
+    .bind::<Array<SqlUuid>, _>(&query.session_pks)
     .bind::<BigInt, _>(i64::from(query.page_size))
     .bind::<BigInt, _>(query.offset)
     .load::<SessionListRow>(connection)?;
