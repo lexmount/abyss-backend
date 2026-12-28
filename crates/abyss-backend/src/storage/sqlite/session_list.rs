@@ -25,7 +25,7 @@ use super::{
 /// Bind order: `?1` owner, `?2`/`?3` agent filter flag and JSON name list,
 /// `?4`/`?5` lower activity bound, `?6`/`?7` upper start bound, `?8`/`?9`
 /// JSON provider list and `?10`/`?11` JSON model list a session must have used
-/// at least one of.
+/// at least one of. `?12`/`?13` filter the device platform.
 const ACTIVITY_CTE: &str = "\
     WITH activity AS ( \
         SELECT \
@@ -52,6 +52,7 @@ const ACTIVITY_CTE: &str = "\
         LEFT JOIN session_usage u ON u.session_pk = s.id \
         WHERE s.user_id = ?1 \
             AND (?2 = 0 OR s.agent_name IN (SELECT value FROM json_each(?3))) \
+            AND (?12 = 0 OR d.platform IN (SELECT value FROM json_each(?13))) \
             AND (?8 = 0 OR EXISTS ( \
                 SELECT 1 FROM session_usage p \
                 WHERE p.session_pk = s.id \
@@ -118,6 +119,7 @@ pub(super) fn list_sessions(
     let agent_names = json_list(&query.agent_names, "agent")?;
     let providers = json_list(&query.llm_providers, "provider")?;
     let models = json_list(&query.llm_models, "model")?;
+    let platforms = json_list(&query.platforms, "platform")?;
     let has_agents = !query.agent_names.is_empty();
     let from = query.from.map_or(0, timestamp_to_micros);
     let to = query.to.map_or(0, timestamp_to_micros);
@@ -136,12 +138,14 @@ pub(super) fn list_sessions(
     .bind::<Text, _>(&providers)
     .bind::<Bool, _>(!query.llm_models.is_empty())
     .bind::<Text, _>(&models)
+    .bind::<Bool, _>(!query.platforms.is_empty())
+    .bind::<Text, _>(&platforms)
     .get_result::<CountRow>(connection)?
     .total;
 
     let rows = sql_query(format!(
         "{ACTIVITY_CTE} SELECT * FROM filtered \
-         ORDER BY last_activity_at DESC, session_pk DESC LIMIT ?12 OFFSET ?13"
+         ORDER BY last_activity_at DESC, session_pk DESC LIMIT ?14 OFFSET ?15"
     ))
     .bind::<Text, _>(user_id.to_string())
     .bind::<Bool, _>(has_agents)
@@ -154,6 +158,8 @@ pub(super) fn list_sessions(
     .bind::<Text, _>(&providers)
     .bind::<Bool, _>(!query.llm_models.is_empty())
     .bind::<Text, _>(&models)
+    .bind::<Bool, _>(!query.platforms.is_empty())
+    .bind::<Text, _>(&platforms)
     .bind::<BigInt, _>(i64::from(query.page_size))
     .bind::<BigInt, _>(query.offset)
     .load::<SessionListRow>(connection)?;

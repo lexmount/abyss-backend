@@ -16,7 +16,7 @@ def run(base, token, prefix="/v1/agent-usage", other_token=None):
 
     events = []
 
-    def add(identity, start, end, session=key, model="alpha"):
+    def add(identity, start, end, session=key, model="alpha", platform="linux"):
         for side, ms in [("request", start), ("response", end)]:
             if ms is not None:
                 events.append({
@@ -24,7 +24,7 @@ def run(base, token, prefix="/v1/agent-usage", other_token=None):
                     "session_id": session,
                     "response_id": identity,
                     "observed_at": at(ms),
-                    "device": {"host_name": key, "platform": "linux"},
+                    "device": {"host_name": key, "platform": platform},
                     "agent": {"name": "codex"},
                     "llm": {"provider": "openai", "model": model},
                     "event_type": side,
@@ -47,17 +47,19 @@ def run(base, token, prefix="/v1/agent-usage", other_token=None):
     add("ambiguous", 6300000, 6400000)
     add("ambiguous", 6500000, None)
     # Reusing an identity in another session does not join those sessions.
-    add("outer", 0, 2345, key + "-parallel", "beta")
+    add("outer", 0, 2345, key + "-parallel", "beta", "windows")
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
     upload = Request(base + prefix + "/events", json.dumps({"events": events[::-1]}).encode(), headers)
     with urlopen(upload, timeout=20) as reply:
         assert json.load(reply)["accepted"] == len(events)
 
-    def summary(credential=token, **options):
-        params = {"session_id": key, "include_runtime": "true", **options}
-        url = base + prefix + "/summary?" + urlencode(params, doseq=True)
+    def get(path, credential=token, **options):
+        url = base + prefix + path + "?" + urlencode(options, doseq=True)
         with urlopen(Request(url, headers={"Authorization": "Bearer " + credential}), timeout=20) as reply:
             return json.load(reply)
+
+    def summary(**options):
+        return get("/summary", **{"session_id": key, "include_runtime": "true", **options})
 
     field = "estimated_runtime_ms"
     assert summary()[field] == 30000
@@ -68,6 +70,24 @@ def run(base, token, prefix="/v1/agent-usage", other_token=None):
     assert field not in summary(event_type="request")
     assert field not in summary(fields="token_usage")
     assert field not in summary(include_runtime="false")
+    # One Agent and provider running concurrently on two operating systems.
+    sessions = [key, key + "-parallel"]
+    scope = {"session_id": sessions, "agent_name": "codex", "llm_provider": "openai"}
+    assert summary(**scope, platform="windows", to=at(3000))[field] == 2345
+    assert summary(**scope, platform="linux")[field] == 30000
+    assert field not in summary(**scope, platform="macos")
+    grouped = summary(**scope, platform=["linux", "windows"], group_by="platform")
+    assert grouped[field] == 32345
+    assert {row["platform"] for row in grouped["rows"]} == {"linux", "windows"}
+    assert all(not row.get("host_name") and not row.get("os_version") for row in grouped["rows"])
+    page = get("/events", **scope, fields="list", platform="windows", limit=1, offset=1)
+    assert [event["session_id"] for event in page["events"]] == [sessions[1]]
+    assert not get("/events", **scope, platform="macos")["events"]
+    picker = get("/sessions", platform="windows", agent_name="codex", llm_model="beta")
+    assert sessions[1] in {item["session_id"] for item in picker["items"]}
+    assert all(item["platform"] == "windows" for item in picker["items"])
+    assert not get("/sessions", platform=key)["total_sessions"]
     if other_token:
         assert field not in summary(credential=other_token)
-    print("runtime: overlap, gaps, filters, session boundaries and projections passed")
+        assert not summary(**scope, credential=other_token, platform="windows")["rows"]
+    print("runtime: overlap, gaps, operating system filters, session boundaries and projections passed")

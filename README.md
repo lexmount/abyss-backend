@@ -119,6 +119,11 @@ curl \
 | `GET` | `/v1/agent-usage/search` | Search sessions through Elasticsearch or SQLite. |
 | `GET` | `/v1/agent-usage/sessions/{session_pk}/search` | Every hit of a query in one session (SQLite). |
 
+The usage summary, raw events and session list accept one or more `platform`
+parameters (for example, `platform=macos&platform=windows`). Values match the
+reported operating system exactly. The summary supports `group_by=platform`
+without exposing host names or OS versions.
+
 The full usage summary accepts `include_runtime=true` to return
 [`estimated_runtime_ms`](docs/estimate-agent-runtime.md) across all matching
 sessions before the row limit. The estimate merges overlapping request/response

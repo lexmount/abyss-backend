@@ -658,6 +658,7 @@ pub(super) fn raw_events(
             from: query.from,
             to: query.to,
             agent_names: &query.agent_name,
+            platforms: &query.platform,
             session_ids: &query.session_id,
             session_pk: query.session_pk,
             llm_providers: &query.llm_provider,
@@ -684,6 +685,7 @@ struct EventFilters<'a> {
     to: Option<Timestamp>,
     /// Each list matches any of its values; an empty list matches everything.
     agent_names: &'a [String],
+    platforms: &'a [String],
     session_ids: &'a [String],
     session_pk: Option<Uuid>,
     llm_providers: &'a [String],
@@ -731,6 +733,14 @@ fn load_filtered_events(
     }
     if let Some(session_pk) = filters.session_pk {
         query = query.filter(llm_usage_events::session_pk.eq(session_pk.to_string()));
+    }
+    let platforms = exact_values_filter(filters.platforms);
+    if !platforms.is_empty() {
+        let device_ids = devices::table
+            .filter(devices::user_id.eq(filters.user_id.to_string()))
+            .filter(devices::platform.eq_any(platforms))
+            .select(devices::id);
+        query = query.filter(llm_usage_events::device_context_id.eq_any(device_ids));
     }
     let providers = exact_values_filter(filters.llm_providers);
     if !providers.is_empty() {
@@ -862,6 +872,7 @@ pub(super) fn usage_summary(
             .map_err(|error| AppError::internal(format!("serialize summary filter: {error}")))
     };
     let (has_agents, agent_names) = filter_list(exact_values_filter(&query.agent_name))?;
+    let (has_platforms, platforms) = filter_list(exact_values_filter(&query.platform))?;
     let (has_sessions, session_ids) = filter_list(exact_values_filter(&query.session_id))?;
     let (has_providers, providers) = filter_list(exact_values_filter(&query.llm_provider))?;
     let (has_models, models) = filter_list(exact_values_filter(&query.llm_model))?;
@@ -903,6 +914,9 @@ pub(super) fn usage_summary(
         .bind::<Text, _>(event_type.unwrap_or_default())
         .bind::<BigInt, _>(limit)
         .bind::<Text, _>(&day_offsets)
+        .bind::<Bool, _>(has_platforms)
+        .bind::<Text, _>(&platforms)
+        .bind::<Bool, _>(dimensions.enabled(SummaryDimension::Platform))
         .load::<SummaryAggregateRow>(connection)?;
     let estimated_runtime_ms = rows.first().and_then(|row| row.estimated_runtime_ms);
     let include_user = dimensions.enabled(SummaryDimension::User);
@@ -957,7 +971,7 @@ fn day_offsets(
 /// and JSON value lists for the Agent, session, provider, and model filters,
 /// each matching any listed value; `?18`/`?19` event-type filter; `?20` row
 /// limit; `?21` the day offsets from [`day_offsets`], read only for the day
-/// dimension.
+/// dimension. `?22`/`?23` select platforms and `?24` groups by platform.
 fn summary_sql(include_runtime: bool) -> String {
     // Keep the window sort and second reference to matched off the ordinary
     // summary path. Only these static fragments go into the SQL text.
@@ -979,7 +993,7 @@ fn summary_sql(include_runtime: bool) -> String {
                 e.cache_write_tokens, e.reasoning_tokens, e.total_tokens, \
                 d.host_name, d.platform, d.os_version \
             FROM llm_usage_events e \
-            LEFT JOIN devices d ON ?2 AND d.id = e.device_context_id \
+            LEFT JOIN devices d ON (?2 OR ?22 OR ?24) AND d.id = e.device_context_id \
             WHERE e.user_id = ?7 \
                 AND e.observed_at >= ?8 \
                 AND e.observed_at < ?9 \
@@ -988,6 +1002,7 @@ fn summary_sql(include_runtime: bool) -> String {
                 AND (?14 = 0 OR e.llm_provider IN (SELECT value FROM json_each(?15))) \
                 AND (?16 = 0 OR e.llm_model IN (SELECT value FROM json_each(?17))) \
                 AND (?18 = 0 OR e.event_type = ?19) \
+                AND (?22 = 0 OR d.platform IN (SELECT value FROM json_each(?23))) \
         ) \
         SELECT \
             CASE WHEN ?1 THEN strftime( \
@@ -999,7 +1014,7 @@ fn summary_sql(include_runtime: bool) -> String {
                 'unixepoch' \
             ) END AS day, \
             CASE WHEN ?2 THEN e.host_name END AS host_name, \
-            CASE WHEN ?2 THEN e.platform END AS platform, \
+            CASE WHEN ?2 OR ?24 THEN e.platform END AS platform, \
             CASE WHEN ?2 THEN e.os_version END AS os_version, \
             CASE WHEN ?3 THEN e.agent_name END AS agent_name, \
             CASE WHEN ?4 THEN e.llm_provider END AS llm_provider, \
@@ -1134,7 +1149,7 @@ const fn empty_summary(query: &SummaryQuery, group_by: Vec<String>) -> SummaryRe
     }
 }
 
-struct SummaryDimensions([bool; 7]);
+struct SummaryDimensions([bool; 8]);
 
 #[derive(Clone, Copy)]
 enum SummaryDimension {
@@ -1145,6 +1160,7 @@ enum SummaryDimension {
     Provider,
     Model,
     EventType,
+    Platform,
 }
 
 impl SummaryDimension {
@@ -1157,6 +1173,7 @@ impl SummaryDimension {
             Self::Provider => 4,
             Self::Model => 5,
             Self::EventType => 6,
+            Self::Platform => 7,
         }
     }
 }
@@ -1172,6 +1189,7 @@ impl SummaryDimensions {
             includes("provider"),
             includes("model"),
             includes("event_type"),
+            includes("platform"),
         ])
     }
 

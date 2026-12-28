@@ -210,6 +210,9 @@ pub struct SummaryQuery {
     /// Agent-name filter; repeat the key to match any of several Agents.
     #[serde(default)]
     pub agent_name: Vec<String>,
+    /// Reported operating system; repeat the key to match any selected platform.
+    #[serde(default)]
+    pub platform: Vec<String>,
     /// Agent-native session identifier filter; repeat the key to match any of several.
     #[serde(default)]
     pub session_id: Vec<String>,
@@ -283,7 +286,7 @@ pub struct SummaryRow {
     /// Device host name when grouped by device.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host_name: Option<String>,
-    /// Device platform when grouped by device.
+    /// Operating system when grouped by device or platform.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
     /// Device OS version when grouped by device.
@@ -394,6 +397,9 @@ pub struct RawEventsQuery {
     /// Agent-name filter; repeat the key to match any of several Agents.
     #[serde(default)]
     pub agent_name: Vec<String>,
+    /// Reported operating system; repeat the key to match any selected platform.
+    #[serde(default)]
+    pub platform: Vec<String>,
     /// Agent-native session identifier filter; repeat the key to match any of several.
     #[serde(default)]
     pub session_id: Vec<String>,

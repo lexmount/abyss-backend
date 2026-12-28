@@ -20,6 +20,9 @@ pub struct SessionListQuery {
     /// several Agents.
     #[serde(default)]
     pub agent_name: Vec<String>,
+    /// Operating systems of the devices that recorded these sessions.
+    #[serde(default)]
+    pub platform: Vec<String>,
     /// Keeps sessions with at least one event from any of these LLM providers.
     #[serde(default)]
     pub llm_provider: Vec<String>,
@@ -39,6 +42,8 @@ pub struct ValidatedSessionListQuery {
     pub to: Option<Timestamp>,
     /// Stored agent names to match, or empty for every Agent.
     pub agent_names: Vec<String>,
+    /// Exact device platforms, or empty for any.
+    pub platforms: Vec<String>,
     /// Exact providers; a session must have used one, or empty for any.
     pub llm_providers: Vec<String>,
     /// Exact models; a session must have used one, or empty for any.
@@ -72,6 +77,7 @@ impl SessionListQuery {
             from: self.from,
             to: self.to,
             agent_names: exact_values_filter(&self.agent_name),
+            platforms: exact_values_filter(&self.platform),
             llm_providers: exact_values_filter(&self.llm_provider),
             llm_models: exact_values_filter(&self.llm_model),
             page,
@@ -155,6 +161,7 @@ mod tests {
                 "claude-code".to_owned(),
                 "codex".to_owned(),
             ],
+            platform: vec![" linux ".to_owned(), "linux".to_owned(), String::new()],
             page: Some(3),
             page_size: Some(25),
             ..SessionListQuery::default()
@@ -162,6 +169,7 @@ mod tests {
         .validate()
         .expect("valid");
         assert_eq!(query.offset, 50);
+        assert_eq!(query.platforms, ["linux"]);
         assert_eq!(
             query.agent_names,
             ["claude-code", "claude-desktop", "codex"]

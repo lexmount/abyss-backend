@@ -9,7 +9,7 @@ can mostly be time spent waiting for the next prompt.
 The personal dashboard requests `include_runtime=true` on its full usage
 summary. The optional top-level `estimated_runtime_ms` covers **all** matching
 events before grouping or limiting rows. Both sides must pass the same owner,
-time (inclusive start, exclusive end), session, Agent, provider and model
+time (inclusive start, exclusive end), session, Agent, operating system, provider and model
 filters. A single-side filter cannot supply a pair.
 
 Within one stored session, one request and one later response with the same
@@ -36,6 +36,18 @@ PostgreSQL needs no migration. SQLite rebuilds the summary covering index
 with the response ID so timing reads avoid event pages holding large bodies.
 This costs index space and a one-time rebuild. The down migration restores
 the original index. No event data changes.
+
+## Operating system filter
+
+The summary, recent events and session list accept a repeatable `platform`
+parameter. It matches the stored device platform exactly, using the same
+trim, de-duplication and empty-list rules as Agent names. Alternatives
+within the filter are combined with OR. All other filters still apply.
+Use the existing device relation before matching call pairs, aggregating
+daily rows, counting sessions or paging. The summary also accepts
+`group_by=platform` so the dashboard can discover available systems without
+requesting host names or OS versions. Grouping by device keeps its full
+meaning. No schema change or search reindexing is needed.
 
 ## Delivery and evidence
 

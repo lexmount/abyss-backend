@@ -24,6 +24,7 @@ use super::repository::session_structure;
 /// Bind order: `$1` owner, `$2`/`$3` agent filter flag and names, `$4`/`$5`
 /// lower activity bound, `$6`/`$7` upper start bound, `$8`/`$9` providers and
 /// `$10`/`$11` models a session must have used at least one of.
+/// `$12`/`$13` filter the device platform.
 const ACTIVITY_CTE: &str = "\
     WITH activity AS ( \
         SELECT \
@@ -50,6 +51,7 @@ const ACTIVITY_CTE: &str = "\
         LEFT JOIN session_usage u ON u.session_pk = s.id \
         WHERE s.user_id = $1 \
             AND ($2 = false OR s.agent_name = ANY($3)) \
+            AND ($12 = false OR d.platform = ANY($13)) \
             AND ($8 = false OR EXISTS ( \
                 SELECT 1 FROM session_usage p \
                 WHERE p.session_pk = s.id AND p.llm_provider = ANY($9))) \
@@ -133,12 +135,14 @@ pub(super) fn list_sessions(
     .bind::<Array<Text>, _>(&query.llm_providers)
     .bind::<Bool, _>(!query.llm_models.is_empty())
     .bind::<Array<Text>, _>(&query.llm_models)
+    .bind::<Bool, _>(!query.platforms.is_empty())
+    .bind::<Array<Text>, _>(&query.platforms)
     .get_result::<CountRow>(connection)?
     .total;
 
     let rows = sql_query(format!(
         "{ACTIVITY_CTE} SELECT * FROM filtered \
-         ORDER BY last_activity_at DESC, session_pk DESC LIMIT $12 OFFSET $13"
+         ORDER BY last_activity_at DESC, session_pk DESC LIMIT $14 OFFSET $15"
     ))
     .bind::<SqlUuid, _>(user_id)
     .bind::<Bool, _>(has_agents)
@@ -151,6 +155,8 @@ pub(super) fn list_sessions(
     .bind::<Array<Text>, _>(&query.llm_providers)
     .bind::<Bool, _>(!query.llm_models.is_empty())
     .bind::<Array<Text>, _>(&query.llm_models)
+    .bind::<Bool, _>(!query.platforms.is_empty())
+    .bind::<Array<Text>, _>(&query.platforms)
     .bind::<BigInt, _>(i64::from(query.page_size))
     .bind::<BigInt, _>(query.offset)
     .load::<SessionListRow>(connection)?;

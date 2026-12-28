@@ -110,6 +110,7 @@ fn summary_sql(include_runtime: bool) -> String {
                 AND ($23 = false OR e.llm_provider = ANY($24)) \
                 AND ($25 = false OR e.llm_model = ANY($26)) \
                 AND ($27 = false OR e.event_type = $28) \
+                AND ($31 = false OR d.platform = ANY($32)) \
         ) \
         SELECT \
             CASE WHEN $1 THEN to_char(e.observed_at AT TIME ZONE $30, 'YYYY-MM-DD') END AS day, \
@@ -117,7 +118,7 @@ fn summary_sql(include_runtime: bool) -> String {
             CASE WHEN $2 THEN NULLIF(btrim(e.user_name), '') END AS user_name, \
             CASE WHEN $2 THEN e.user_email END AS user_email, \
             CASE WHEN $3 THEN e.host_name END AS host_name, \
-            CASE WHEN $3 THEN e.platform END AS platform, \
+            CASE WHEN $3 OR $33 THEN e.platform END AS platform, \
             CASE WHEN $3 THEN e.os_version END AS os_version, \
             CASE WHEN $4 THEN e.agent_name END AS agent_name, \
             CASE WHEN $5 THEN e.llm_provider END AS llm_provider, \
@@ -280,6 +281,7 @@ pub fn usage_summary(
             to: query.to,
             user_filter: query.user_filter.as_deref(),
             agent_names: &query.agent_name,
+            platforms: &query.platform,
             session_ids: &query.session_id,
             session_pk: None,
             llm_providers: &query.llm_provider,
@@ -371,6 +373,9 @@ fn load_filtered_summary_rows(
         .bind::<Text, _>(&event_type)
         .bind::<BigInt, _>(filters.limit)
         .bind::<Text, _>(zone.iana_name().unwrap_or("UTC"))
+        .bind::<Bool, _>(!sql_filters.platforms.is_empty())
+        .bind::<Array<Text>, _>(sql_filters.platforms)
+        .bind::<Bool, _>(dimensions.enabled(SummaryDimension::Platform))
         .load::<SummaryAggregateRow>(connection)
         .map_err(AppError::from)
 }
@@ -396,6 +401,7 @@ pub fn raw_events(
             to: query.to,
             user_filter: None,
             agent_names: &query.agent_name,
+            platforms: &query.platform,
             session_ids: &query.session_id,
             session_pk: query.session_pk,
             llm_providers: &query.llm_provider,
@@ -1008,6 +1014,14 @@ fn load_filtered_events(
     if let Some(session_pk) = filters.session_pk {
         query = query.filter(llm_usage_events::session_pk.eq(session_pk));
     }
+    let platforms = exact_values_filter(filters.platforms);
+    if !platforms.is_empty() {
+        let device_ids = devices::table
+            .filter(devices::user_id.eq(filters.user_id))
+            .filter(devices::platform.eq_any(platforms))
+            .select(devices::id);
+        query = query.filter(llm_usage_events::device_context_id.eq_any(device_ids));
+    }
     let providers = exact_values_filter(filters.llm_providers);
     if !providers.is_empty() {
         query = query.filter(llm_usage_events::llm_provider.eq_any(providers));
@@ -1264,6 +1278,7 @@ struct EventFilters<'a> {
     user_filter: Option<&'a str>,
     /// Each list matches any of its values; an empty list matches everything.
     agent_names: &'a [String],
+    platforms: &'a [String],
     session_ids: &'a [String],
     session_pk: Option<Uuid>,
     llm_providers: &'a [String],
@@ -1284,10 +1299,11 @@ enum SummaryDimension {
     Provider,
     Model,
     EventType,
+    Platform,
 }
 
 impl SummaryDimension {
-    const COUNT: usize = 7;
+    const COUNT: usize = 8;
 
     const fn index(self) -> usize {
         match self {
@@ -1298,6 +1314,7 @@ impl SummaryDimension {
             Self::Provider => 4_usize,
             Self::Model => 5_usize,
             Self::EventType => 6_usize,
+            Self::Platform => 7_usize,
         }
     }
 }
@@ -1313,6 +1330,7 @@ impl SummaryDimensions {
             includes("provider"),
             includes("model"),
             includes("event_type"),
+            includes("platform"),
         ])
     }
 
@@ -1328,6 +1346,7 @@ struct SummarySqlFilters {
     user_filter_id: Option<Uuid>,
     user_filter_pattern: Option<String>,
     agent_names: Vec<String>,
+    platforms: Vec<String>,
     session_ids: Vec<String>,
     session_pk: Option<Uuid>,
     providers: Vec<String>,
@@ -1355,6 +1374,7 @@ impl SummarySqlFilters {
             user_filter_pattern,
             agent_names,
             session_ids,
+            platforms: exact_values_filter(filters.platforms),
             session_pk: filters.session_pk,
             providers,
             models,
@@ -1521,6 +1541,7 @@ mod tests {
             to: None,
             user_filter: Some(" Alice_% "),
             agent_names: &[" claude-desktop ".to_owned(), "codex".to_owned()],
+            platforms: &[" macos ".to_owned(), "macos".to_owned()],
             session_ids: &[" session-1 ".to_owned(), "session-2".to_owned()],
             session_pk: None,
             llm_providers: &["OpenAI".to_owned(), " ".to_owned()],
@@ -1546,6 +1567,7 @@ mod tests {
             Some("%Alice\\_\\%%")
         );
         assert_eq!(sql_filters.agent_names, ["claude-desktop", "codex"]);
+        assert_eq!(sql_filters.platforms, ["macos"]);
         assert_eq!(sql_filters.session_ids, ["session-1", "session-2"]);
         assert_eq!(sql_filters.session_pk, None);
         assert_eq!(sql_filters.providers, ["OpenAI"]);
