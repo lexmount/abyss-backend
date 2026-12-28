@@ -56,13 +56,14 @@ table without parsing conversation bodies. Allow for a one-time scan of stored
 events and additional storage per tool entry. Roll back the reader before
 dropping the projection. Original events are unchanged.
 
-## Runtime treemap
+## Runtime by Agent
 
-The personal `/comparison` page compares cumulative time by Agent in a
-treemap. The area of each tile represents that Agent's share of measured
-time. A sorted legend shows durations and percentages even when the tile
-is too small for a label. Skip missing and zero durations. When no interval
-is available, distinguish an empty result from events without a timed pair.
+On the personal `/comparison` page, one vertical bar per Agent shows the
+cumulative duration in the selected range. The horizontal axis lists Agents
+in descending order of runtime. Bar heights use the same linear scale from
+zero. Labels show elapsed time, and the legend shows each share of measured
+work. Omit missing and zero durations. Distinguish an empty result from
+events without a timed pair.
 
 Reuse the personal filters for time, Agent, OS, provider, model and session.
 Apply and reset affect only this chart. A single-side event selector would
