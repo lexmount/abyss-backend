@@ -892,7 +892,7 @@ pub(super) fn usage_summary(
     };
 
     // Bind order mirrors the numbered placeholders in the query.
-    let rows = sql_query(summary_sql(query.estimates_runtime()))
+    let rows = sql_query(summary_sql(query.estimates_runtime(), &group_by))
         .bind::<Bool, _>(dimensions.enabled(SummaryDimension::Day))
         .bind::<Bool, _>(dimensions.enabled(SummaryDimension::Device))
         .bind::<Bool, _>(dimensions.enabled(SummaryDimension::Agent))
@@ -972,13 +972,24 @@ fn day_offsets(
 /// each matching any listed value; `?18`/`?19` event-type filter; `?20` row
 /// limit; `?21` the day offsets from [`day_offsets`], read only for the day
 /// dimension. `?22`/`?23` select platforms and `?24` groups by platform.
-fn summary_sql(include_runtime: bool) -> String {
-    // Keep the window sort and second reference to matched off the ordinary
-    // summary path. Only these static fragments go into the SQL text.
-    let runtime = if include_runtime {
-        include_str!("runtime.sql")
+fn summary_sql(include_runtime: bool, group_by: &[String]) -> String {
+    // The pre-limit total and Agent rows share one interval calculation.
+    // Joining by Agent for finer groupings would repeat an Agent's time.
+    let (timings, total) = if include_runtime {
+        (
+            concat!(", runtime_by_agent AS (", include_str!("runtime.sql"), ")"),
+            "(SELECT CAST(ROUND(SUM(runtime_us) / 1000.0) AS INTEGER) FROM runtime_by_agent)",
+        )
     } else {
-        "NULL"
+        ("", "NULL")
+    };
+    let (agent_join, agent_runtime) = if include_runtime && group_by == ["agent"] {
+        (
+            "LEFT JOIN runtime_by_agent r ON r.agent = e.agent_name",
+            "CAST(ROUND(MAX(r.runtime_us) / 1000.0) AS INTEGER)",
+        )
+    } else {
+        ("", "NULL")
     };
     format!(
         "\
@@ -1004,7 +1015,7 @@ fn summary_sql(include_runtime: bool) -> String {
                 AND (?16 = 0 OR e.llm_model IN (SELECT value FROM json_each(?17))) \
                 AND (?18 = 0 OR e.event_type = ?19) \
                 AND (?22 = 0 OR d.platform IN (SELECT value FROM json_each(?23))) \
-        ) \
+        ) {timings} \
         SELECT \
             CASE WHEN ?1 THEN strftime( \
                 '%Y-%m-%d', \
@@ -1030,8 +1041,9 @@ fn summary_sql(include_runtime: bool) -> String {
             COALESCE(SUM(e.cache_write_tokens), 0) AS cache_write_tokens, \
             COALESCE(SUM(e.reasoning_tokens), 0) AS reasoning_tokens, \
             COALESCE(SUM(e.total_tokens), 0) AS total_tokens, \
-            ({runtime}) AS estimated_runtime_ms \
-        FROM matched e \
+            {total} AS estimated_runtime_ms, \
+            {agent_runtime} AS agent_runtime_ms \
+        FROM matched e {agent_join} \
         GROUP BY 1, 2, 3, 4, 5, 6, 7, 8 \
         ORDER BY total_tokens DESC, agent_name ASC, day ASC \
         LIMIT ?20"
@@ -1040,6 +1052,8 @@ fn summary_sql(include_runtime: bool) -> String {
 
 #[derive(QueryableByName)]
 struct SummaryAggregateRow {
+    #[diesel(sql_type = Nullable<BigInt>)]
+    agent_runtime_ms: Option<i64>,
     #[diesel(sql_type = Nullable<BigInt>)]
     estimated_runtime_ms: Option<i64>,
     #[diesel(sql_type = Nullable<Text>)]
@@ -1085,6 +1099,7 @@ impl SummaryAggregateRow {
                 .map_err(|error| AppError::internal(format!("invalid summary {name}: {error}")))
         };
         Ok(SummaryRow {
+            estimated_runtime_ms: self.agent_runtime_ms,
             day: self.day,
             user_id: user.map(|(user_id, _)| user_id),
             user_name: user.and_then(|(_, owner)| owner.name.clone()),
@@ -2328,7 +2343,7 @@ mod tests {
 
         let plan = diesel::sql_query(format!(
             "EXPLAIN QUERY PLAN {}",
-            super::summary_sql(runtime)
+            super::summary_sql(runtime, &["agent".to_owned()])
         ))
         .load::<PlanStep>(&mut database)
         .expect("summary should plan");

@@ -73,13 +73,24 @@ define_sql_function!(fn least<ST: SingleValue>(left: ST, right: ST) -> ST);
 define_sql_function!(fn greatest<ST: SingleValue>(left: ST, right: ST) -> ST);
 
 /// Usage totals grouped in SQL.
-fn summary_sql(include_runtime: bool) -> String {
-    // Keep the window sort and second reference to matched off the ordinary
-    // summary path. Only these static fragments go into the SQL text.
-    let runtime = if include_runtime {
-        include_str!("runtime.sql")
+fn summary_sql(include_runtime: bool, group_by: &[String]) -> String {
+    // The pre-limit total and Agent rows share one interval calculation.
+    // Joining by Agent for finer groupings would repeat an Agent's time.
+    let (timings, total) = if include_runtime {
+        (
+            concat!(", runtime_by_agent AS (", include_str!("runtime.sql"), ")"),
+            "(SELECT ROUND(SUM(runtime_us) / 1000)::bigint FROM runtime_by_agent)",
+        )
     } else {
-        "NULL::bigint"
+        ("", "NULL::bigint")
+    };
+    let (agent_join, agent_runtime) = if include_runtime && group_by == ["agent"] {
+        (
+            "LEFT JOIN runtime_by_agent r ON r.agent = e.agent_name",
+            "ROUND(MAX(r.runtime_us) / 1000)::bigint",
+        )
+    } else {
+        ("", "NULL::bigint")
     };
     format!(
         "\
@@ -112,7 +123,7 @@ fn summary_sql(include_runtime: bool) -> String {
                 AND ($25 = false OR e.llm_model = ANY($26)) \
                 AND ($27 = false OR e.event_type = $28) \
                 AND ($31 = false OR d.platform = ANY($32)) \
-        ) \
+        ) {timings} \
         SELECT \
             CASE WHEN $1 THEN to_char(e.observed_at AT TIME ZONE $30, 'YYYY-MM-DD') END AS day, \
             CASE WHEN $2 THEN e.user_id END AS user_id, \
@@ -134,8 +145,9 @@ fn summary_sql(include_runtime: bool) -> String {
             COALESCE(SUM(e.cache_write_tokens), 0)::bigint AS cache_write_tokens, \
             COALESCE(SUM(e.reasoning_tokens), 0)::bigint AS reasoning_tokens, \
             COALESCE(SUM(e.total_tokens), 0)::bigint AS total_tokens, \
-            ({runtime}) AS estimated_runtime_ms \
-        FROM matched e \
+            {total} AS estimated_runtime_ms, \
+            {agent_runtime} AS agent_runtime_ms \
+        FROM matched e {agent_join} \
         GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 \
         ORDER BY total_tokens DESC, agent_name ASC NULLS LAST, user_email ASC NULLS LAST, day ASC NULLS LAST \
         LIMIT $29"
@@ -343,7 +355,7 @@ fn load_filtered_summary_rows(
     // The static query uses boolean gates for optional dimensions and filters.
     // This keeps user values in typed bind parameters and avoids dynamic SQL.
     // Bind order intentionally mirrors the numbered placeholders in the query.
-    sql_query(summary_sql(include_runtime))
+    sql_query(summary_sql(include_runtime, group_by))
         .bind::<Bool, _>(dimensions.enabled(SummaryDimension::Day))
         .bind::<Bool, _>(dimensions.enabled(SummaryDimension::User))
         .bind::<Bool, _>(dimensions.enabled(SummaryDimension::Device))
@@ -1387,6 +1399,8 @@ impl SummarySqlFilters {
 #[derive(QueryableByName)]
 struct SummaryAggregateRow {
     #[diesel(sql_type = Nullable<BigInt>)]
+    agent_runtime_ms: Option<i64>,
+    #[diesel(sql_type = Nullable<BigInt>)]
     estimated_runtime_ms: Option<i64>,
     #[diesel(sql_type = Nullable<Text>)]
     day: Option<String>,
@@ -1433,6 +1447,7 @@ struct SummaryAggregateRow {
 impl From<SummaryAggregateRow> for SummaryRow {
     fn from(row: SummaryAggregateRow) -> Self {
         Self {
+            estimated_runtime_ms: row.agent_runtime_ms,
             day: row.day,
             user_id: row.user_id,
             user_name: row.user_name,

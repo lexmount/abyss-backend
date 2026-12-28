@@ -271,6 +271,9 @@ pub struct SummaryResponse {
 #[derive(Debug, Serialize)]
 /// One aggregate bucket from the full usage summary.
 pub struct SummaryRow {
+    /// This Agent's observed work, only when grouped solely by Agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_runtime_ms: Option<i64>,
     /// UTC calendar day when grouped by day.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub day: Option<String>,
@@ -656,6 +659,7 @@ mod tests {
             group_by: vec!["day".to_owned()],
             estimated_runtime_ms: Some(1200),
             rows: vec![SummaryRow {
+                estimated_runtime_ms: Some(1200),
                 day: Some("2026-07-01".to_owned()),
                 user_id: None,
                 user_name: Some("Alice".to_owned()),

@@ -99,6 +99,13 @@ def run(base, token, prefix="/v1/agent-usage", other_token=None):
     tool("-moved", 1000, "response", [call("x")])
     tool("-moved", 11000, "request", [result("x")], platform="macos")
     tool("-moved", 31000, "request", [result("x")])
+    # Independent Agents overlap in wall time. One Agent also works in
+    # multiple sessions, including a tool-only session.
+    add("other", 0, 8500, key + "-other", platform="macos")
+    for event in events[-2:]:
+        event["agent"]["name"] = "claude-code"
+    add("incomplete", 0, None, key + "-incomplete")
+    events[-1]["agent"]["name"] = "cursor"
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
     upload = Request(base + prefix + "/events", json.dumps({"events": events}).encode(), headers)
     with urlopen(upload, timeout=20) as reply:
@@ -113,6 +120,20 @@ def run(base, token, prefix="/v1/agent-usage", other_token=None):
         return get("/summary", **{"session_id": key, "include_runtime": "true", **options})
 
     field = "estimated_runtime_ms"
+    chart = {"session_id": [combined, key + "-timed", key + "-other", key + "-incomplete"],
+             "group_by": "agent"}
+    agents = summary(**chart)
+    assert agents[field] == 37625
+    assert {row["agent_name"]: row.get(field) for row in agents["rows"]} == {
+        "codex": 29125, "claude-code": 8500, "cursor": None,
+    }
+    assert summary(**chart, limit=1)[field] == 37625
+    assert summary(**chart, platform="macos")["rows"][0][field] == 8500
+    assert summary(**chart, agent_name="codex", to=at(22001))["rows"][0][field] == 22000
+    for options in ({"group_by": "agent,model"}, {"include_runtime": "false"}):
+        assert all(field not in row for row in summary(**{**chart, **options})["rows"])
+    if other_token:
+        assert not summary(**chart, credential=other_token)["rows"]
     assert summary(session_id=combined)[field] == 22000
     assert summary(session_id=combined, to=at(21000))[field] == 2000
     assert summary(session_id=key + "-timed")[field] == 7125

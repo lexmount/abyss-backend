@@ -1,7 +1,7 @@
 -- Both sides must survive the summary's scope and filters. An ambiguous
 -- identity cannot establish a duration, even if its first and last times differ.
 WITH pairs AS (
-    SELECT session_pk, response_id,
+    SELECT session_pk, response_id, MIN(agent_name) AS agent,
            MIN(observed_at) FILTER (WHERE event_type = 'request') AS started,
            MAX(observed_at) FILTER (WHERE event_type = 'response') AS finished
     FROM matched
@@ -15,7 +15,7 @@ WITH pairs AS (
     GROUP BY session_pk, response_id
     HAVING COUNT(*) = 2
 ), model_calls AS (
-    SELECT session_pk, started, finished,
+    SELECT agent, session_pk, started, finished,
            MAX(finished) OVER (
                PARTITION BY session_pk ORDER BY started, finished, response_id
                ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
@@ -36,7 +36,7 @@ WITH pairs AS (
         PARTITION BY session_pk, subagent_id, turn_id, call_id, is_result
     )
 ), tools AS (
-    SELECT t.session_pk,
+    SELECT t.session_pk, MIN(endpoint.agent_name) AS agent,
            MIN(t.observed_at) FILTER (WHERE NOT is_result) AS started,
            MIN(t.observed_at) FILTER (WHERE is_result) AS finished,
            MAX(t.duration_us) AS duration_us
@@ -47,7 +47,7 @@ WITH pairs AS (
 ), spans AS (
     -- Bridge short dispatch gaps between model calls only. UNION collapses
     -- identical spans so the final window order is unambiguous.
-    SELECT session_pk,
+    SELECT agent, session_pk,
            CASE WHEN started > previous_end AND started - previous_end <= INTERVAL '5 seconds'
                 THEN previous_end ELSE started END AS started,
            finished
@@ -55,7 +55,7 @@ WITH pairs AS (
     UNION
     -- Anchor a reported duration at the result, clipped to the observed
     -- window. An unmeasured long wait could be an approval or a paused job.
-    SELECT session_pk,
+    SELECT agent, session_pk,
            CASE WHEN duration_us IS NULL THEN started
                 ELSE GREATEST(started, finished - duration_us * INTERVAL '1 microsecond') END,
            finished
@@ -64,15 +64,18 @@ WITH pairs AS (
       AND (duration_us IS NOT NULL OR finished - started <= INTERVAL '10 minutes')
 ), intervals AS (
     -- Nested model calls and parallel tools count once within a session.
-    SELECT started, finished,
+    SELECT agent, started, finished,
            MAX(finished) OVER (
                PARTITION BY session_pk ORDER BY started, finished
                ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
            ) AS previous_end
     FROM spans
 )
-SELECT ROUND(SUM(EXTRACT(EPOCH FROM CASE
+-- Keep microseconds until the final projection. A stored session belongs
+-- to exactly one Agent, including when its provider or device changes.
+SELECT agent, SUM(EXTRACT(EPOCH FROM CASE
     WHEN previous_end IS NULL OR started > previous_end THEN finished - started
     ELSE GREATEST(finished - previous_end, INTERVAL '0 seconds')
-END)) * 1000)::bigint
+END) * 1000000) AS runtime_us
 FROM intervals
+GROUP BY agent

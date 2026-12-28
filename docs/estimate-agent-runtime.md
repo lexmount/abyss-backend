@@ -56,6 +56,29 @@ table without parsing conversation bodies. Allow for a one-time scan of stored
 events and additional storage per tool entry. Roll back the reader before
 dropping the projection. Original events are unchanged.
 
+## Runtime treemap
+
+The personal `/comparison` page compares cumulative time by Agent in a
+treemap. The area of each tile represents that Agent's share of measured
+time. A sorted legend shows durations and percentages even when the tile
+is too small for a label. Skip missing and zero durations. When no interval
+is available, distinguish an empty result from events without a timed pair.
+
+Reuse the personal filters for time, Agent, OS, provider, model and session.
+Apply and reset affect only this chart. A single-side event selector would
+make every interval invalid, so omit it. The existing token chart, heatmap
+and administrator view are independent.
+
+Request the full time window once with `include_runtime=true&group_by=agent`.
+A session belongs to one Agent. The summary groups merged session intervals
+by Agent in microseconds before projecting an optional `estimated_runtime_ms`
+on each matching row. Round the pre-limit total separately from the rows.
+Other groupings omit row timing to avoid repeating time across dimensions.
+Keeping the range intact preserves pairs spanning midnight. The chart uses
+the summary limit of 100,000 Agents, well above the expected cardinality.
+No new endpoint, shared UI package version or migration is needed for this
+chart. Update the API first. An old API lacks the row projections.
+
 ## Operating system filter
 
 The summary, recent events and session list accept a repeatable `platform`

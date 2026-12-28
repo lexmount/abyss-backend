@@ -129,7 +129,9 @@ The full usage summary accepts `include_runtime=true` to return
 sessions before the row limit. The estimate merges model calls and paired
 tool activity per session, bridging model gaps up to five seconds. Tool
 windows over ten minutes require a reported duration. Without a measurable
-interval the field is omitted.
+interval the field is omitted. With `group_by=agent` alone, each measured
+Agent row also includes its own `estimated_runtime_ms`. The top-level total
+still covers the entire matching set before pagination.
 
 A turn is one user input and all the work it causes. The session list
 (`turns`) and header (`turn_count`) use the same turn assignments as the
